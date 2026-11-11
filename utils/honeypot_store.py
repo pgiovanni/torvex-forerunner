@@ -13,6 +13,11 @@ Auto-delete (`delete_messages`, off by default): when on, the bot also removes
 the tripper's messages from the trap channel (and their reaction, on a
 reaction trip) so bait never accumulates. Off keeps the evidence in place.
 
+Owner reactions (`owner_reactions`, off by default): when on, a reaction to a
+message written by the server owner does not trip the trap — members can
+react to the owner's own posts there (the "stay out" notice). Posting, and
+reacting to anyone else's message, still trips.
+
 Pure module: sqlite3 only, no discord import, tests run locally.
 """
 
@@ -31,7 +36,7 @@ MAX_TIMEOUT_MIN = 40320   # Discord's hard 28-day cap on timeouts
 DEFAULT_TIMEOUT_MIN = 60
 
 _COLS = ("enabled", "channel_id", "action", "timeout_minutes", "log_channel_id",
-         "delete_messages", "updated_ts")
+         "delete_messages", "owner_reactions", "updated_ts")
 
 
 @contextlib.contextmanager
@@ -53,6 +58,9 @@ def _conn(db=None):
     cols = {r[1] for r in c.execute("PRAGMA table_info(honeypot_config)")}
     if "delete_messages" not in cols:
         c.execute("ALTER TABLE honeypot_config ADD COLUMN delete_messages INTEGER NOT NULL DEFAULT 0")
+    # Additive migration: owner_reactions (11/10).
+    if "owner_reactions" not in cols:
+        c.execute("ALTER TABLE honeypot_config ADD COLUMN owner_reactions INTEGER NOT NULL DEFAULT 0")
     try:
         yield c
         c.commit()
@@ -66,7 +74,8 @@ def get(guild_id, db=None) -> dict:
     if row is None:
         return {"guild_id": int(guild_id), "enabled": 0, "channel_id": None,
                 "action": "timeout", "timeout_minutes": DEFAULT_TIMEOUT_MIN,
-                "log_channel_id": None, "delete_messages": 0, "updated_ts": None}
+                "log_channel_id": None, "delete_messages": 0, "owner_reactions": 0,
+                "updated_ts": None}
     return dict(row)
 
 
@@ -106,6 +115,19 @@ def set_log_channel(guild_id, channel_id, db=None):
 def set_delete_messages(guild_id, on, db=None):
     """Auto-delete the tripper's messages/reaction in the trap channel."""
     _update(guild_id, db=db, delete_messages=1 if on else 0)
+
+
+def set_owner_reactions(guild_id, on, db=None):
+    """Let members react to the server owner's messages in the trap channel."""
+    _update(guild_id, db=db, owner_reactions=1 if on else 0)
+
+
+def reaction_allowed(cfg: dict, message_author_id, owner_id) -> bool:
+    """True when a reaction must NOT trip: the switch is on and the message
+    reacted to was written by the server owner. An unknown author never passes."""
+    if not cfg.get("owner_reactions") or not message_author_id or not owner_id:
+        return False
+    return int(message_author_id) == int(owner_id)
 
 
 def set_enabled(guild_id, on, db=None):

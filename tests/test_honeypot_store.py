@@ -91,6 +91,35 @@ class HoneypotStore(unittest.TestCase):
         store.set_delete_messages(8, True, db=self.db)
         self.assertEqual(store.get(8, db=self.db)["delete_messages"], 1)
 
+    def test_owner_reactions_default_off_and_roundtrip(self):
+        self.assertEqual(store.get(20, db=self.db)["owner_reactions"], 0)
+        store.set_owner_reactions(20, True, db=self.db)
+        self.assertEqual(store.get(20, db=self.db)["owner_reactions"], 1)
+        store.set_owner_reactions(20, False, db=self.db)
+        self.assertEqual(store.get(20, db=self.db)["owner_reactions"], 0)
+
+    def test_reaction_allowed_only_on_owner_messages_when_on(self):
+        off, on = {"owner_reactions": 0}, {"owner_reactions": 1}
+        self.assertFalse(store.reaction_allowed(off, 7, 7))      # switch off: always trips
+        self.assertTrue(store.reaction_allowed(on, 7, 7))        # owner's message
+        self.assertTrue(store.reaction_allowed(on, "7", 7))
+        self.assertFalse(store.reaction_allowed(on, 8, 7))       # someone else's message
+        self.assertFalse(store.reaction_allowed(on, None, 7))    # unknown author: trips
+        self.assertFalse(store.reaction_allowed(on, 7, None))
+
+    def test_owner_reactions_migrates_an_old_table(self):
+        import sqlite3
+        c = sqlite3.connect(self.db)
+        c.execute("""CREATE TABLE honeypot_config (guild_id INTEGER PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 0, channel_id INTEGER,
+            action TEXT NOT NULL DEFAULT 'timeout', timeout_minutes INTEGER NOT NULL DEFAULT 60,
+            log_channel_id INTEGER, updated_ts INTEGER,
+            delete_messages INTEGER NOT NULL DEFAULT 0)""")
+        c.execute("INSERT INTO honeypot_config (guild_id, enabled, channel_id) VALUES (21, 1, 5)")
+        c.commit(); c.close()
+        cfg = store.get(21, db=self.db)
+        self.assertEqual(cfg["owner_reactions"], 0)
+        self.assertTrue(store.is_armed(cfg))
 
 if __name__ == "__main__":
     unittest.main()

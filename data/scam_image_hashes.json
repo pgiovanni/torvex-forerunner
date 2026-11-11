@@ -125,6 +125,26 @@
           "name": "payout-phone 2026-10-09",
           "dhash": "ac9086a3e3633070",
           "phash": "911e6ae194f3486f"
+        },
+        {
+          "name": "profile 2026-11-09",
+          "dhash": "f8cbdbdcdfcd4f09",
+          "phash": "dc86b1716368ce17"
+        },
+        {
+          "name": "promo-code 2026-11-09",
+          "dhash": "18dfd1d4d6dad3d2",
+          "phash": "fecd11cd03ac6c32"
+        },
+        {
+          "name": "withdrawal 2026-11-09",
+          "dhash": "3d36b72726a3832b",
+          "phash": "9366e4b04a353e5b"
+        },
+        {
+          "name": "payout-phone 2026-11-09",
+          "dhash": "5353e33a1e3abb9b",
+          "phash": "c43a374ac4313b3f"
         }
       ]
     }

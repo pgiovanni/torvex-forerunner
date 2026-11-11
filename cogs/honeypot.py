@@ -15,6 +15,10 @@ Auto-delete (off by default, /honeypot auto-delete or the dashboard): the
 tripper's messages are swept out of the trap channel (and their reaction
 removed) alongside the punishment, so bait never accumulates in the channel.
 
+Owner reactions (off by default, dashboard Honeypot page): reactions to a
+message written by the server owner don't trip, so members can react to the
+owner's notice in the trap channel. Everything else there still trips.
+
 Anti-double-fire: a small in-memory set stops a burst (message + reactions from
 the same raider in the same second) from stacking three bans on one person.
 """
@@ -72,8 +76,22 @@ class Honeypot(commands.Cog):
         if member is None or member.bot or _is_staff(member):
             return
         channel = guild.get_channel(payload.channel_id)
+        if cfg.get("owner_reactions") and store.reaction_allowed(
+                cfg, await self._reacted_author_id(payload, channel), guild.owner_id):
+            return
         await self._trip(cfg, member, channel, trigger="reacted in the honeypot channel",
                          reaction=payload)
+
+    async def _reacted_author_id(self, payload, channel):
+        """Who wrote the message that was reacted to. The gateway sends it with
+        the reaction; fall back to one fetch. None = unknown (the trap still trips)."""
+        author_id = getattr(payload, "message_author_id", None)
+        if author_id or channel is None:
+            return author_id
+        try:
+            return (await channel.fetch_message(payload.message_id)).author.id
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+            return None
 
     # ──────────────────────────────────────────────────────────── enforcement
     async def _trip(self, cfg, member: discord.Member, channel, trigger: str,
@@ -229,6 +247,9 @@ class Honeypot(commands.Cog):
         e.add_field(name="Log channel", value=lc.mention if lc else "*not set*", inline=False)
         e.add_field(name="Auto-delete", value="🧹 **On** — tripper's messages are removed"
                     if cfg.get("delete_messages") else "Off — messages stay as evidence")
+        e.add_field(name="Reactions to the owner's messages",
+                    value="Allowed — they don't trip the trap" if cfg.get("owner_reactions")
+                    else "Trip the trap like any other reaction")
         await interaction.response.send_message(embed=e, ephemeral=True)
 
     @group.command(name="auto-delete",
