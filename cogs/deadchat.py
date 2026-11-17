@@ -34,9 +34,13 @@ server"): two dashboard fields, both blank = any member.
   * `deadchat_ping_roles` — roles that may always ping (staff, boosters…).
   Members who can Manage Messages or Timeout Members always pass.
   * `deadchat_admin_only` (Paul, 2026-10-14: "turn dead chat ping off for
-    everyone other than administrators") — a switch that overrides both
-    fields AND the staff bypass: only members with Administrator may run
-    /deadchat. Off by default; the home server has it on.
+    everyone other than administrators") — a switch that overrides the
+    level field AND the staff bypass: only members with Administrator may
+    run /deadchat. Off by default; the home server has it on.
+    Paul, 2026-11-16: "the command needs a role chooser to override that" —
+    the `deadchat_ping_roles` list survives the switch, so admin-only means
+    Administrators plus whoever holds a role picked there. An empty list
+    keeps it admins, full stop.
 
 Config keys (utils/security_config.DEFAULTS, mirrored in the dashboard):
   deadchat_enabled, deadchat_role_id, deadchat_cooldown_min, deadchat_channels,
@@ -153,11 +157,11 @@ def qualifying_level_roles(min_rid, mapping) -> set:
 
 def can_ping(cfg, member_role_ids, is_mod=False, mapping=None, is_admin=False) -> bool:
     """Whether this member may run /deadchat. Open server (nothing configured)
-    → yes. Administrators-only switch → Administrator and nobody else, not even
-    mods. Otherwise mods, the always-allowed roles, or a level tier at/above
-    the minimum."""
+    → yes. Administrators-only switch → Administrator or an always-allowed
+    role, nobody else: not mods, not a level tier. Otherwise mods, the
+    always-allowed roles, or a level tier at/above the minimum."""
     if admin_only(cfg):
-        return bool(is_admin)
+        return bool(is_admin) or bool({int(r) for r in member_role_ids} & ping_roles(cfg))
     if not restricted(cfg):
         return True
     if is_mod:
@@ -271,6 +275,10 @@ class DeadChat(commands.Cog):
     @staticmethod
     def _who_may_text(guild, cfg) -> str:
         if admin_only(cfg):
+            names = [guild.get_role(x).name for x in sorted(ping_roles(cfg)) if guild.get_role(x)]
+            if names:
+                return ("Dead Chat pings here are for administrators and "
+                        + ", ".join(f"**{n}**" for n in names) + " only.")
             return "Dead Chat pings here are for administrators only."
         parts = []
         min_rid = min_level_role(cfg)

@@ -126,7 +126,7 @@ class WhoMayPing(unittest.TestCase):
         self.assertTrue(D.restricted({"deadchat_admin_only": 1}))
         self.assertTrue(D.can_ping(cfg, [], False, self.MAP, is_admin=True))
         self.assertFalse(D.can_ping(cfg, [], True, self.MAP))                 # a mod is not an admin
-        self.assertFalse(D.can_ping(cfg, [900, 150], False, self.MAP))        # always-role + Level 50+
+        self.assertFalse(D.can_ping(cfg, [150], False, self.MAP))             # Level 50+ is not enough
         self.assertFalse(D.can_ping({"deadchat_admin_only": 1}, [], True, {}))  # nothing else set
         # off / junk-off strings leave the normal rules in place
         for off in (0, "", "0", "false", None):
@@ -134,6 +134,19 @@ class WhoMayPing(unittest.TestCase):
         self.assertTrue(D.can_ping(dict(self.CFG, deadchat_admin_only="0"), [], True, self.MAP))
         self.assertTrue(D.admin_only({"deadchat_admin_only": "1"}))
         self.assertTrue(D.admin_only({"deadchat_admin_only": True}))
+
+    def test_always_roles_survive_the_admin_only_switch(self):
+        # Paul 11/16: "the command needs a role chooser to override that"
+        cfg = dict(self.CFG, deadchat_admin_only=1)
+        self.assertTrue(D.can_ping(cfg, [900], False, self.MAP))
+        self.assertTrue(D.can_ping(cfg, ["901", 5], False, self.MAP))
+        self.assertFalse(D.can_ping(cfg, [902], True, self.MAP))              # mod without the role
+        self.assertFalse(D.can_ping(cfg, [120], False, self.MAP))             # level tier alone
+        # empty / junk list = admins, full stop
+        for roles in ([], ["x", "", None]):
+            c = {"deadchat_admin_only": 1, "deadchat_ping_roles": roles}
+            self.assertFalse(D.can_ping(c, [900], True, self.MAP))
+            self.assertTrue(D.can_ping(c, [], False, self.MAP, is_admin=True))
 
     def test_junk_config_fails_closed_to_open(self):
         # unparsable role id / junk list entries = "not configured", same rule as deadchat_role_id
