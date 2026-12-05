@@ -1439,6 +1439,26 @@
    "dm_allowed": false
   },
   {
+   "path": "confess",
+   "description": "Post a message without your name on it (administrators can see who wrote it)",
+   "params": [
+    {
+     "name": "message",
+     "type": "string",
+     "required": true,
+     "description": "What you want to say — no links",
+     "min_length": 1,
+     "max_length": 1500
+    }
+   ],
+   "signature": "/confess <message>",
+   "root": "confess",
+   "cog": "confess",
+   "permissions": [],
+   "cooldown_seconds": null,
+   "dm_allowed": false
+  },
+  {
    "path": "deadchat",
    "description": "Ping the Dead Chat role to wake the server up — add a question if you like",
    "params": [
@@ -5436,6 +5456,12 @@
    "runtime_permissions": [
     "administrator"
    ],
+   "server_owner_only": false
+  },
+  "confess": {
+   "cog": "confess",
+   "visibility_permissions": [],
+   "runtime_permissions": [],
    "server_owner_only": false
   },
   "deadchat": {

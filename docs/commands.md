@@ -2,7 +2,7 @@
 
 Every slash command **Torvex Forerunner** exposes. Generated from the *live registered command tree* — what Discord actually has synced — plus an AST pass over the cogs, so it cannot drift from the running bot.
 
-- **224 commands** (98 top-level, the rest subcommands) across 40 cogs
+- **225 commands** (99 top-level, the rest subcommands) across 41 cogs
 - Regenerate: `python3 tools/gen_command_docs.py`
 
 ## How to read this
@@ -29,7 +29,7 @@ Anything acting in bulk requires Administrator, enforced at runtime, because `de
 
 **Server setup** — `/give`, `/picount`, `/rolemenu`, `/server-info`, `/setup`, `/steal-emoji`, `/suggest`, `/welcome`
 
-**Members & invites** — `/activity`, `/balance`, `/chat-levels`, `/check-perms`, `/invite-intel`, `/invite-lockdown`, `/invite-stats`, `/invite-unlock`, `/mentions`, `/notifications`, `/rank`, `/redeem`, `/rpg-leaderboard`, `/server-notifications`, `/snipe`, `/store`, `/tracked-invite`
+**Members & invites** — `/activity`, `/balance`, `/chat-levels`, `/check-perms`, `/confess`, `/invite-intel`, `/invite-lockdown`, `/invite-stats`, `/invite-unlock`, `/mentions`, `/notifications`, `/rank`, `/redeem`, `/rpg-leaderboard`, `/server-notifications`, `/snipe`, `/store`, `/tracked-invite`
 
 **Games & fun** — `/8ball`, `/challenge`, `/chess`, `/connect4_bot`, `/connect4`, `/gear`, `/gift`, `/lastrace`, `/link`, `/market`, `/peepo`, `/powerup`, `/race`, `/roast`, `/rpg`, `/tictactoe_bot`, `/tictactoe`, `/trade`, `/unlink`, `/vote`, `/wordle`
 
@@ -2256,6 +2256,24 @@ Browse what was recently deleted in this channel.
 |---|---|:--:|---|
 | `user` | user | No | Only this member's deleted messages |
 | `bots` | boolean | No | Include messages bots deleted (default no) |
+
+### Confessions
+
+<sub>`cogs/confess.py`</sub>
+
+#### `/confess`
+
+Post a message without your name on it (administrators can see who wrote it)
+
+```
+/confess <message>
+```
+
+**Access:** Everyone &nbsp;·&nbsp; Server only
+
+| Parameter | Type | Required | Description |
+|---|---|:--:|---|
+| `message` | string | Yes | What you want to say — no links *(length 1–1500)* |
 
 ---
 

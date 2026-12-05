@@ -308,6 +308,15 @@ DEFAULTS = {
     # only Administrator may run /deadchat (home server, Paul 10/14) — plus
     # anyone holding a `deadchat_ping_roles` role, which survives it (11/16).
     "deadchat_admin_only": 0,
+    # ── confessions (cogs/confess.py) ─────────────────────────────────────────
+    # /confess posts a member's text with no name on it and writes the author
+    # to `confess_log_channel_id`. That channel must be viewable by
+    # administrators ONLY — the cog checks on every use and refuses otherwise,
+    # and there is deliberately NO fallback to the mod-log channels (mods read
+    # those). `confess_channel_id` blank = post where the command was run.
+    "confess_enabled": 0,
+    "confess_log_channel_id": None,
+    "confess_channel_id": None,
     # ── automation rules (cogs/auto_rules.py) ─────────────────────────────────
     # The dashboard's rule builder writes these. `rules` is a LIST of rule
     # objects, not flat keys — see cogs/auto_rules.py for the shape and for why

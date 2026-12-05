@@ -1128,7 +1128,9 @@ class ModLog(commands.Cog):
                 name = str((getattr(interaction, "data", None) or {}).get("name") or "?")
             opts = None
             ns = getattr(interaction, "namespace", None)
-            if ns is not None:
+            # /confess: the text is the secret. The author record belongs in
+            # the server's admins-only channel, not beside the words in here.
+            if ns is not None and name != "confess":
                 try:
                     d = {k: _jsonable(v) for k, v in iter(ns)}
                     opts = json.dumps(d, default=str)[:500] if d else None
