@@ -50,7 +50,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from utils.security_config import get_config  # noqa: E402
 
 MAX_MESSAGE = 1500
-COOLDOWN_SEC = 60
+COOLDOWN_SEC = 5
 DB_PATH = os.environ.get(
     "CONFESS_DB",
     os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "confess.db")),
@@ -273,7 +273,7 @@ class Confess(commands.Cog):
     @confess.error
     async def _confess_error(self, interaction: discord.Interaction, error):
         if isinstance(error, app_commands.CommandOnCooldown):
-            msg = f"One confession a minute — try again in {error.retry_after:.0f}s."
+            msg = f"Easy — try again in {error.retry_after:.0f}s."
         else:
             print(f"[confess] error: {type(error).__name__}: {error}")
             msg = "That didn't work. Try again in a moment."
