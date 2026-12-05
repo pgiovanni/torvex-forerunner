@@ -34,12 +34,14 @@ The only thing stored is a per-server counter (`confess.db`) so confessions
 are numbered and an admin can match a log entry to a post. No author, no text.
 
 Config keys (utils/security_config.DEFAULTS, mirrored in the dashboard):
-  confess_enabled, confess_log_channel_id, confess_channel_id
+  confess_enabled, confess_log_channel_id, confess_channel_id,
+  confess_cooldown_sec
 """
 import os
 import re
 import sqlite3
 import sys
+import time
 from typing import Optional
 
 import discord
@@ -50,7 +52,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from utils.security_config import get_config  # noqa: E402
 
 MAX_MESSAGE = 1500
-COOLDOWN_SEC = 5
+COOLDOWN_SEC_DEFAULT = 5
+COOLDOWN_SEC_MAX = 86400
 DB_PATH = os.environ.get(
     "CONFESS_DB",
     os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "confess.db")),
@@ -83,6 +86,27 @@ def log_channel_id(cfg) -> Optional[int]:
 
 def post_channel_id(cfg) -> Optional[int]:
     return _int_or_none(cfg.get("confess_channel_id"))
+
+
+def cooldown_seconds(cfg) -> int:
+    """Seconds a member waits between confessions. Dashboard-set (Paul,
+    2026-12-05: "do like 5 seconds … should be configurable as well"), read
+    on every use so a change needs no restart. 0 = no wait. Blank or junk
+    falls back to the default rather than to 'no limit'."""
+    raw = cfg.get("confess_cooldown_sec")
+    try:
+        v = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return COOLDOWN_SEC_DEFAULT
+    return max(0, min(COOLDOWN_SEC_MAX, v))
+
+
+def cooldown_left(last_ts, cooldown_sec, now=None) -> float:
+    """Seconds until this member may confess again; 0 when they may now."""
+    if not last_ts or cooldown_sec <= 0:
+        return 0.0
+    now = time.time() if now is None else now
+    return max(0.0, last_ts + cooldown_sec - now)
 
 
 def has_link(text) -> bool:
@@ -174,13 +198,13 @@ class Confess(commands.Cog):
 
     def __init__(self, bot):
         self.bot = bot
+        self._last = {}     # (guild_id, user_id) -> ts of their last confession (in-memory)
 
     @app_commands.command(
         name="confess",
         description="Post a message without your name on it (administrators can see who wrote it)")
     @app_commands.describe(message="What you want to say — no links")
     @app_commands.guild_only()
-    @app_commands.checks.cooldown(1, COOLDOWN_SEC, key=lambda i: (i.guild_id, i.user.id))
     async def confess(self, interaction: discord.Interaction,
                       message: app_commands.Range[str, 1, MAX_MESSAGE]):
         guild, user = interaction.guild, interaction.user
@@ -240,6 +264,16 @@ class Confess(commands.Cog):
             await refuse("Confessions can't contain links.")
             return
 
+        key = (guild.id, user.id)
+        left = cooldown_left(self._last.get(key), cooldown_seconds(cfg))
+        if left > 0:
+            await refuse(f"Easy — try again in {max(1, round(left))}s.")
+            return
+        if len(self._last) > 5000:      # drop stale entries; nothing here outlives a day
+            cutoff = time.time() - COOLDOWN_SEC_MAX
+            self._last = {k: t for k, t in self._last.items() if t > cutoff}
+        self._last[key] = time.time()
+
         await interaction.response.defer(ephemeral=True)
         none = discord.AllowedMentions.none()
         try:
@@ -272,11 +306,8 @@ class Confess(commands.Cog):
 
     @confess.error
     async def _confess_error(self, interaction: discord.Interaction, error):
-        if isinstance(error, app_commands.CommandOnCooldown):
-            msg = f"Easy — try again in {error.retry_after:.0f}s."
-        else:
-            print(f"[confess] error: {type(error).__name__}: {error}")
-            msg = "That didn't work. Try again in a moment."
+        print(f"[confess] error: {type(error).__name__}: {error}")
+        msg = "That didn't work. Try again in a moment."
         if interaction.response.is_done():
             await interaction.followup.send(msg, ephemeral=True)
         else:

@@ -74,6 +74,27 @@ class Config(unittest.TestCase):
         self.assertIsNone(DEFAULTS["confess_channel_id"])
 
 
+class Cooldown(unittest.TestCase):
+    def test_seconds_default_clamp_and_zero(self):
+        self.assertEqual(C.cooldown_seconds({}), C.COOLDOWN_SEC_DEFAULT)
+        for junk in (None, "", "abc"):
+            self.assertEqual(C.cooldown_seconds({"confess_cooldown_sec": junk}), C.COOLDOWN_SEC_DEFAULT)
+        self.assertEqual(C.cooldown_seconds({"confess_cooldown_sec": 0}), 0)
+        self.assertEqual(C.cooldown_seconds({"confess_cooldown_sec": "30"}), 30)
+        self.assertEqual(C.cooldown_seconds({"confess_cooldown_sec": -9}), 0)
+        self.assertEqual(C.cooldown_seconds({"confess_cooldown_sec": 10 ** 9}), C.COOLDOWN_SEC_MAX)
+
+    def test_default_matches_the_config_default(self):
+        from utils.security_config import DEFAULTS
+        self.assertEqual(DEFAULTS["confess_cooldown_sec"], C.COOLDOWN_SEC_DEFAULT)
+
+    def test_left_counts_down_and_zero_means_never_wait(self):
+        self.assertEqual(C.cooldown_left(None, 5, now=100), 0)
+        self.assertEqual(C.cooldown_left(100, 5, now=102), 3)
+        self.assertEqual(C.cooldown_left(100, 5, now=105), 0)
+        self.assertEqual(C.cooldown_left(100, 0, now=100), 0)
+
+
 class AdminOnlyLog(unittest.TestCase):
     def test_admin_roles_only_is_clean(self):
         self.assertEqual(C.non_admin_viewers(Chan(view={2}), GUILD), [])

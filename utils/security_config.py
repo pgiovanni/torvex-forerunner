@@ -317,6 +317,7 @@ DEFAULTS = {
     "confess_enabled": 0,
     "confess_log_channel_id": None,
     "confess_channel_id": None,
+    "confess_cooldown_sec": 5,       # per member; 0 = none; read live, no restart
     # ── automation rules (cogs/auto_rules.py) ─────────────────────────────────
     # The dashboard's rule builder writes these. `rules` is a LIST of rule
     # objects, not flat keys — see cogs/auto_rules.py for the shape and for why
