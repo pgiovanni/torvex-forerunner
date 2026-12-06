@@ -96,6 +96,26 @@ check("recent purge credited to invoking mod", inv == (42, "paul"))
 check("stale purge not credited", ml.purge_invoker(ml._bot_purges, CH, NOW + 300) is None)
 check("other channel not credited", ml.purge_invoker(ml._bot_purges, 999, NOW + 5) is None)
 
+# 11) the bot's own single deletes (LinkGuard) — no audit entry exists for them
+dels = ml.OrderedDict()
+ml.note_bot_delete(555, "LinkGuard: invite to another server", now=NOW)
+check("bot delete registered under a str id", "555" in ml._bot_deletes)
+dels["555"] = ml._bot_deletes.pop("555")
+check("bot delete credited with its reason",
+      ml.bot_delete_reason(dels, 555, NOW + 2) == "LinkGuard: invite to another server")
+check("bot delete is one-shot", ml.bot_delete_reason(dels, 555, NOW + 2) is None)
+dels["556"] = ("LinkGuard: x", NOW)
+check("stale bot delete not credited", ml.bot_delete_reason(dels, 556, NOW + 600) is None)
+check("unregistered message not credited", ml.bot_delete_reason(dels, 777, NOW) is None)
+auto = {"user_id": 9, "user_name": "Torvex Forerunner#9436",
+        "reason": "LinkGuard: invite spam", "auto": True}
+check("archive deleter names the bot and the reason",
+      ml._deleter_name(auto) == "Torvex Forerunner#9436 — LinkGuard: invite spam")
+for i in range(1100):
+    ml.note_bot_delete(10_000 + i, "x", now=NOW)
+check("bot delete registry is bounded", len(ml._bot_deletes) <= 1024)
+ml._bot_deletes.clear()
+
 # ---- transcript ----
 rows = [
     {"message_id": "200", "author_id": "2", "author_name": "beta",

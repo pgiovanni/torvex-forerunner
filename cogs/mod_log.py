@@ -648,6 +648,29 @@ def purge_invoker(purges, channel_id, now, window=60.0):
     return None
 
 
+# When OUR bot deletes ONE message itself (LinkGuard taking an invite down),
+# Discord writes no audit entry at all — single deletes by a bot are not
+# audited — so the archive called it a self-delete, the embed read "⚡ Deleted
+# 2s after posting" and the mass-self-delete tripwire counted it. The cog that
+# deletes registers the message here first; the delete listener reads it.
+_bot_deletes = OrderedDict()  # message_id(str) -> (reason, ts)
+
+
+def note_bot_delete(message_id, reason, now=None):
+    """Call BEFORE the delete request — the gateway event can beat the reply."""
+    _bot_deletes[str(message_id)] = (str(reason or "automatic removal"), now or time.time())
+    while len(_bot_deletes) > 1024:
+        _bot_deletes.popitem(last=False)
+
+
+def bot_delete_reason(deletes, message_id, now, window=120.0):
+    """Why the bot deleted this message just now, or None. One-shot."""
+    rec = deletes.pop(str(message_id), None)
+    if rec and now - rec[1] <= window:
+        return rec[0]
+    return None
+
+
 def _deleter_name(hit):
     """Deleter for the archive row. Audit reasons matter when a BOT performed
     the deletion on a human's behalf (/prune-messages stamps
@@ -1496,7 +1519,13 @@ class ModLog(commands.Cog):
                    "forward": json.dumps(fwd) if fwd else None}
 
         author_id = int(row["author_id"]) if row else None
-        hit = await self._attribute(guild, payload.channel_id, author_id)
+        why = bot_delete_reason(_bot_deletes, payload.message_id, time.time())
+        if why is not None:
+            # our own delete: there is no audit entry to wait for
+            me = guild.me or self.bot.user
+            hit = {"user_id": me.id, "user_name": str(me), "reason": why, "auto": True}
+        else:
+            hit = await self._attribute(guild, payload.channel_id, author_id)
         kind = "mod" if hit else ("self" if row else "unknown")
         self._mark_deleted(payload.message_id, kind,
                            by_id=hit and hit["user_id"], by_name=hit and _deleter_name(hit))
@@ -1524,7 +1553,9 @@ class ModLog(commands.Cog):
             if 0 <= alive <= float(cfg.get("msglog_fastdel_secs", 20)):
                 fast = alive
 
-        if hit:
+        if hit and hit.get("auto"):
+            title, color = "🤖 Message removed automatically", COLOR_MOD_DELETE
+        elif hit:
             title, color = "🛡️ Message deleted by moderator", COLOR_MOD_DELETE
         elif fast is not None:
             title, color = f"⚡ Deleted {fast:.0f}s after posting", COLOR_MOD_DELETE

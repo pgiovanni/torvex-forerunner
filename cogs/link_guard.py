@@ -905,7 +905,7 @@ class LinkGuard(commands.Cog):
         if self._punished.get(message_id, 0) > time.time():
             return
         self._punished[message_id] = time.time() + 900
-        deleted = await self._delete(channel, message, message_id)
+        deleted = await self._delete(channel, message, message_id, "link policy")
         timed_out = False
         minutes = int(cfg.get("automod_links_timeout_min", 10) or 10)
         if mode == "timeout":
@@ -1058,7 +1058,8 @@ class LinkGuard(commands.Cog):
                 "quarantine_scheduled": False}
         # only ACT once per message even though we scan it twice (post + unfurl)
         if enforce and not self._already_punished(message_id):
-            acts["deleted"] = (await self._delete(channel, message, message_id)
+            acts["deleted"] = (await self._delete(channel, message, message_id,
+                                                  "canary/IP-grabber link")
                                if cfg.get("linkguard_delete") else False)
             member = guild.get_member(author_id) if author_id else None
             actionable = member is not None and not self._exempt(guild, author_id, cfg)
@@ -1087,7 +1088,14 @@ class LinkGuard(commands.Cog):
         await self._alert(guild, cfg, channel, author_id, is_webhook,
                           findings, enforce, severity, acts, offense)
 
-    async def _delete(self, channel, message, message_id):
+    async def _delete(self, channel, message, message_id, why="blocked link"):
+        try:
+            # a bot's single delete leaves no audit entry — tell the mod-log it
+            # was us, or the archive records it as the member's own delete
+            from cogs.mod_log import note_bot_delete
+            note_bot_delete(message_id, f"LinkGuard: {why}")
+        except Exception:
+            pass
         try:
             if message is not None:
                 await message.delete()
@@ -1351,7 +1359,8 @@ class LinkGuard(commands.Cog):
         if self._invite_tripped.get(key, 0) > now:
             # already contained this run — keep sweeping, stay quiet
             if enforce:
-                await self._delete(message.channel, message, message.id)
+                await self._delete(message.channel, message, message.id,
+                                   "invite spam (still sweeping)")
             return
         spam = cfg.get("linkguard_invite_spam") or [3, 60]
         try:
@@ -1373,7 +1382,9 @@ class LinkGuard(commands.Cog):
         # `timeout` says don't come back with another. A spam burst always gets
         # the full response whatever the mode says.
         if enforce and (hit or mode in ("delete", "timeout")):
-            acts["deleted"] = await self._delete(message.channel, message, message.id)
+            acts["deleted"] = await self._delete(
+                message.channel, message, message.id,
+                "invite spam" if hit else "invite to another server")
             if hit or mode == "timeout":
                 why = (f"invite spam: {len(times)} server invites in {s_win}s" if hit
                        else "posted an invite to another server")
