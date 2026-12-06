@@ -148,7 +148,7 @@ class Embeds(unittest.TestCase):
         self.assertEqual(e.title, "Anonymous confession #7")
         self.assertEqual(e.description, "secret")
         self.assertNotIn("42", blob)
-        self.assertIn("administrators can see", e.footer.text)
+        self.assertNotIn("administrator", blob.lower())
 
     def test_public_embed_is_capped(self):
         self.assertEqual(len(C.public_embed(1, "x" * 5000).description), C.MAX_MESSAGE)

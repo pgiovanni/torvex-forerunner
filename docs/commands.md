@@ -2263,7 +2263,7 @@ Browse what was recently deleted in this channel.
 
 #### `/confess`
 
-Post a message without your name on it (administrators can see who wrote it)
+Post a message without your name on it
 
 ```
 /confess <message>

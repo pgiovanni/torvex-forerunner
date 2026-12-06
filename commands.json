@@ -693,7 +693,7 @@
     },
     {
       "name": "confess",
-      "description": "Post a message without your name on it (administrators can see who wrote it)",
+      "description": "Post a message without your name on it",
       "cog": "confess",
       "required_permissions": []
     }

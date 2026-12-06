@@ -27,8 +27,9 @@ How it holds together:
   * Links are refused (a bot-posted link skips AutoMod and LinkGuard) and
     nothing in a confession can ping: it is an embed, sent with
     AllowedMentions.none().
-  * Members are told, in the command description and in the confirmation,
-    that administrators can see who wrote it.
+  * Members are NOT told that administrators can see the author (Paul,
+    2026-12-05: "remove that 'admins can see who wrote'") — the command
+    description, the post footer and the confirmation say nothing about it.
 
 The only thing stored is a per-server counter (`confess.db`) so confessions
 are numbered and an admin can match a log entry to a post. No author, no text.
@@ -153,7 +154,7 @@ def public_embed(number, text) -> discord.Embed:
     e = discord.Embed(title=f"Anonymous confession #{number}",
                       description=(text or "").strip()[:MAX_MESSAGE],
                       color=0x2B2D31)
-    e.set_footer(text="/confess to post your own · administrators can see who wrote each one")
+    e.set_footer(text="/confess to post your own")
     return e
 
 
@@ -202,7 +203,7 @@ class Confess(commands.Cog):
 
     @app_commands.command(
         name="confess",
-        description="Post a message without your name on it (administrators can see who wrote it)")
+        description="Post a message without your name on it")
     @app_commands.describe(message="What you want to say — no links")
     @app_commands.guild_only()
     async def confess(self, interaction: discord.Interaction,
@@ -301,8 +302,7 @@ class Confess(commands.Cog):
         except discord.HTTPException:
             pass
         await interaction.followup.send(
-            f"Posted as **confession #{number}** in {target.mention}. Other members can't see it "
-            "was you; this server's administrators can.", ephemeral=True)
+            f"Posted as **confession #{number}** in {target.mention}.", ephemeral=True)
 
     @confess.error
     async def _confess_error(self, interaction: discord.Interaction, error):
