@@ -185,6 +185,9 @@ CHAT_COOLDOWN_S = float(os.getenv("AI_CHAT_COOLDOWN_S", "5"))
 # an hour look like the bot was dead. The guard left is per member, and only
 # there to stop a ping burst from producing a reply burst.
 AD_COOLDOWN_S = float(os.getenv("AI_AD_COOLDOWN_S", "5"))
+# The pitch never fires in a server the operator is a member of (see
+# AI._operator_here). Only used when the member cache can't answer.
+OPERATOR_HERE_TTL_S = 600.0
 AD_TEXT = (
     "⚡ **AI chat isn't enabled in this server.** It's a paid add-on — AI "
     "answers run on real compute. Anyone who manages this server can turn "
@@ -494,6 +497,16 @@ def mentions_bot(content: str, bot_id: int) -> bool:
     return any(f in (content or "") for f in (f"<@{bot_id}>", f"<@!{bot_id}>"))
 
 
+def operator_in_guild(guild, operator_id):
+    """Is the operator a member of `guild`? True / False, or None when the
+    member cache can't say (guild not fully chunked and no cache hit)."""
+    if guild is None or not operator_id:
+        return False
+    if guild.get_member(int(operator_id)) is not None:
+        return True
+    return False if getattr(guild, "chunked", False) else None
+
+
 def strip_subtext(content: str) -> str:
     """A message minus its `-# ` subtext lines — that footer is the bot's own
     meter readout (tier · energy), not something it said."""
@@ -672,6 +685,7 @@ class AI(commands.Cog):
         self.provider_paid = None  # second key for credit servers; falls back to provider
         self._chat_last = {}  # user_id -> monotonic ts of last ping-chat (cooldown)
         self._ad_last = {}    # (guild_id, user_id) -> monotonic ts of last paid-AI pitch
+        self._op_here = {}    # guild_id -> (monotonic ts, bool): fetched "is the operator a member"
         self._ai_msgs = deque(maxlen=400)  # ids of AI answers (reply-to-continue)
         self._commands = CommandIndex(COMMAND_DOCS_PATH)
         with self._conn() as c:
@@ -1404,6 +1418,34 @@ class AI(commands.Cog):
         self._ad_last[key] = now
         return True
 
+    async def _operator_here(self, guild) -> bool:
+        """No paid-AI pitch in a server the operator is a member of (Paul,
+        12/6: "turn off the advertising response for any servers i'm in").
+        The operator is whoever owns the home guild — the dashboard's
+        definition — so nothing is pinned to a user id, and joining or
+        leaving a server changes the answer with no restart. Unknown
+        (home guild not cached, lookup failed) = stay quiet."""
+        home = self.bot.get_guild(HOME_GUILD_ID)
+        op = getattr(home, "owner_id", None)
+        if not op:
+            return True
+        here = operator_in_guild(guild, op)
+        if here is not None:
+            return here
+        hit = self._op_here.get(guild.id)
+        now = time.monotonic()
+        if hit is not None and now - hit[0] < OPERATOR_HERE_TTL_S:
+            return hit[1]
+        try:
+            await guild.fetch_member(int(op))
+            here = True
+        except discord.NotFound:
+            here = False
+        except discord.HTTPException:
+            return True
+        self._op_here[guild.id] = (now, here)
+        return here
+
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
         """MEE6-style chat: an @-mention of the bot with text is a question,
@@ -1421,6 +1463,7 @@ class AI(commands.Cog):
             # reply-pings, @everyone and role pings never trigger it.
             if (self.provider is not None and mentions_bot(message.content, me.id)
                     and not message.mention_everyone
+                    and not await self._operator_here(message.guild)
                     and self._ad_ready(message.guild.id, message.author.id,
                                        time.monotonic())):
                 try:
