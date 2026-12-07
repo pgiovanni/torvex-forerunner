@@ -713,6 +713,7 @@
     "auto_rules",
     "guild_blocklist",
     "scam_images",
-    "crosspost"
+    "crosspost",
+    "avatar_watch"
   ]
 }
