@@ -172,6 +172,11 @@ DEFAULTS = {
     "msglog_ignore_channels": [],    # channels never LOGGED (still archived)
     "msglog_members": 1,             # member lifecycle: join (w/ invite used), leave, kick/ban/unban w/ WHO+reason
     "msglog_roles": 1,               # member role add/remove (w/ WHO) + role create/delete/edit; own-bot changes never logged
+    # member updates — one switch per kind (12/7), each independent; off = no
+    # embed, the identity ledger row is still written. All on the dashboard card.
+    "msglog_names": 1,               # username / display name / nickname changes
+    "msglog_avatars": 1,             # profile picture + server avatar changes
+    "msglog_timeouts": 1,            # timeouts applied / lifted by a moderator
     "msglog_fastdel_secs": 20,       # self-delete within N seconds = "they knew that was bad"
     "msglog_fastdel_ping": 0,        # ...but DON'T @ the owner for it by default. The embed still
                                      # says "⚡ Deleted Ns after posting", so the signal is kept;

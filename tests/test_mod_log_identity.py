@@ -320,5 +320,51 @@ class AvatarSettleTests(unittest.TestCase):
         self.assertEqual(recorded, [])
 
 
+class AvatarSwitchTests(unittest.TestCase):
+    """12/7: `msglog_avatars` (dashboard switch) stops the avatar EMBED only —
+    the ledger row is still written, and name changes keep posting."""
+
+    def run_event(self, **cfg):
+        import asyncio
+        import cogs.mod_log as ml
+        recorded, posted = [], []
+
+        async def _store_avatar(member, asset):
+            return ml._asset_key(asset)
+
+        async def _post(ch, what, **kw):
+            posted.append(ch)
+        cog = SimpleNamespace(
+            _store_avatar=_store_avatar, _post=_post,
+            _record_identity=lambda *a, **k: recorded.append(a[2:]),
+            _post_channel=lambda guild, c, kind: "users-channel" if c.get("msglog_enabled", 1) else None,
+            _member_line=lambda m: "someone")
+        member = SimpleNamespace(id=7, bot=False, guild=SimpleNamespace(id=424242424242424242))
+        orig = ml.get_config
+        ml.get_config = lambda gid: dict(cfg)
+        try:
+            asyncio.run(ml.ModLog._log_avatar_event(
+                cog, member, None, SimpleNamespace(key="new", url="https://cdn.example/new.png")))
+        finally:
+            ml.get_config = orig
+        return recorded, posted
+
+    def test_on_by_default_posts(self):
+        recorded, posted = self.run_event()
+        self.assertEqual(recorded, [("avatar", None, "new")])
+        self.assertEqual(posted, ["users-channel"])
+
+    def test_off_records_but_does_not_post(self):
+        recorded, posted = self.run_event(msglog_avatars=0)
+        self.assertEqual(recorded, [("avatar", None, "new")])
+        self.assertEqual(posted, [])
+
+    def test_names_switch_does_not_touch_avatars(self):
+        # each kind has its own switch — turning names off leaves avatars posting
+        recorded, posted = self.run_event(msglog_names=0)
+        self.assertEqual(posted, ["users-channel"])
+        self.assertEqual(len(recorded), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

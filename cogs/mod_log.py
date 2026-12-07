@@ -2594,7 +2594,10 @@ class ModLog(commands.Cog):
             return  # same picture on both sides — not a change, whatever the gateway said
         new_hash = await self._store_avatar(member, new_asset)
         self._record_identity(guild.id, member, kind, old_hash, new_hash)
-        log_ch = self._post_channel(guild, cfg, "users") if cfg.get("msglog_names", 1) else None
+        # own switch (12/7): avatars are the bulk of the "users" embeds and each
+        # one is a screenful, so a server can drop them and keep name changes.
+        # The ledger row above is written either way.
+        log_ch = self._post_channel(guild, cfg, "users") if cfg.get("msglog_avatars", 1) else None
         if log_ch is None:
             return
         embed = discord.Embed(
@@ -2653,7 +2656,7 @@ class ModLog(commands.Cog):
             after=until.isoformat() if until else None,
             by_uid=(rec or {}).get("by_id"), by_name=(rec or {}).get("by_name"),
             reason=(rec or {}).get("reason"))
-        log_ch = self._post_channel(guild, cfg, "mod") if cfg.get("msglog_names", 1) else None
+        log_ch = self._post_channel(guild, cfg, "mod") if cfg.get("msglog_timeouts", 1) else None
         if log_ch is None:
             return
         embed = discord.Embed(
@@ -3396,14 +3399,14 @@ class ModLog(commands.Cog):
                if enabled else "voice movement is no longer logged."),
             ephemeral=True)
 
-    @msglog.command(name="names", description="Toggle nickname/username/timeout logging on or off.")
-    @app_commands.describe(enabled="On = log nickname, username and timeout changes")
+    @msglog.command(name="names", description="Toggle nickname/username logging on or off.")
+    @app_commands.describe(enabled="On = log nickname, username and display-name changes")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def names_cmd(self, interaction: discord.Interaction, enabled: bool):
         set_config(interaction.guild.id, msglog_names=1 if enabled else 0)
         await interaction.response.send_message(
-            f"🪪 Name/timeout logging **{'on' if enabled else 'off'}** — "
-            + ("nickname, username and timeout changes post to the mod-log."
+            f"🪪 Name logging **{'on' if enabled else 'off'}** — "
+            + ("nickname, username and display-name changes post to the mod-log."
                if enabled else "these changes are no longer posted."
                                " (The identity ledger keeps recording regardless.)"),
             ephemeral=True)
@@ -3695,7 +3698,9 @@ class ModLog(commands.Cog):
             f"Members: {'🟢' if cfg.get('msglog_members', 1) else '🔴'} · "
             f"Voice: {'🟢' if cfg.get('msglog_voice', 1) else '🔴'} · "
             f"Roles: {'🟢' if cfg.get('msglog_roles', 1) else '🔴'} · "
-            f"Names/timeouts: {'🟢' if cfg.get('msglog_names', 1) else '🔴'} · "
+            f"Names: {'🟢' if cfg.get('msglog_names', 1) else '🔴'} · "
+            f"Avatars: {'🟢' if cfg.get('msglog_avatars', 1) else '🔴'} · "
+            f"Timeouts: {'🟢' if cfg.get('msglog_timeouts', 1) else '🔴'} · "
             f"AutoMod: {'🟢' if cfg.get('msglog_automod', 1) else '🔴'} · "
             f"Channels: {'🟢' if cfg.get('msglog_channels', 1) else '🔴'} · "
             f"Expressions: {'🟢' if cfg.get('msglog_expressions', 1) else '🔴'}",
