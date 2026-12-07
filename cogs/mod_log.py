@@ -686,6 +686,14 @@ def _deleter_line(hit):
     return line
 
 
+AVATAR_SETTLE_SECS = 4.0   # how long an account-avatar change must hold before it is logged
+
+
+def _asset_key(asset):
+    """Discord's hash for an avatar asset; None for the default avatar."""
+    return getattr(asset, "key", None) if asset else None
+
+
 class ModLog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -698,6 +706,8 @@ class ModLog(commands.Cog):
         self._removal_ids_seen = set()  # audit entry ids consumed by the fallback poll
         self._role_changes = {}         # user_id -> member_role_update audit record (attributes role diffs)
         self._member_updates = {}       # user_id -> member_update audit record (attributes nick + timeout)
+        self._avatar_pending = {}       # user_id -> avatar asset from BEFORE the first change still settling
+        self._avatar_tasks = set()      # settle tasks (held so they aren't garbage-collected mid-sleep)
         self._rolelog_hits = {}         # user_id -> [timestamps] for role-log rate limiting
         self._rolelog_cd = {}           # user_id -> cooldown-until ts (logs suppressed while spamming)
         self._bytes_since_cap_check = 0  # fresh cache writes since the last size-cap enforcement
@@ -1130,6 +1140,8 @@ class ModLog(commands.Cog):
         self.flusher.cancel()
         self.retention_sweeper.cancel()
         self._prime_task.cancel()
+        for t in list(self._avatar_tasks):
+            t.cancel()
         if getattr(self, "_orig_tree_error", None) is not None:
             self.bot.tree.on_error = self._orig_tree_error
         self._flush()
@@ -2577,7 +2589,9 @@ class ModLog(commands.Cog):
         cfg = get_config(guild.id)
         if member.bot and not cfg.get("msglog_log_bots", 0):
             return
-        old_hash = getattr(old_asset, "key", None) if old_asset else None
+        old_hash = _asset_key(old_asset)
+        if old_hash == _asset_key(new_asset):
+            return  # same picture on both sides — not a change, whatever the gateway said
         new_hash = await self._store_avatar(member, new_asset)
         self._record_identity(guild.id, member, kind, old_hash, new_hash)
         log_ch = self._post_channel(guild, cfg, "users") if cfg.get("msglog_names", 1) else None
@@ -2711,8 +2725,9 @@ class ModLog(commands.Cog):
             changes.append(("username", before.name, after.name))
         if getattr(before, "global_name", None) != getattr(after, "global_name", None):
             changes.append(("global_name", before.global_name, after.global_name))
-        avatar_changed = before.avatar != after.avatar
-        if not changes and not avatar_changed:
+        if before.avatar != after.avatar:
+            self._queue_avatar_change(before.avatar, after)
+        if not changes:
             return
         for guild in self.bot.guilds:
             member = guild.get_member(after.id)
@@ -2723,11 +2738,41 @@ class ModLog(commands.Cog):
                     await self._log_name_event(member, kind, old, new)
                 except Exception:
                     pass
-            if avatar_changed:
-                try:
-                    await self._log_avatar_event(member, before.avatar, after.avatar)
-                except Exception:
-                    pass
+
+    def _queue_avatar_change(self, old_asset, user):
+        """Hold an account-avatar change for AVATAR_SETTLE_SECS, then log the NET
+        change once.
+
+        Discord sends a presence update per shared guild, each with its own copy
+        of the user, and discord.py raises on_user_update from every one of them.
+        A stale copy reads as "changed back" and the next fresh copy as "changed
+        again" ~0.2 s later — two embeds per server for a picture that never
+        moved (moeperson, 12/7 05:51 + 07:03 UTC). `user` is the LIVE cached
+        object, so reading it after the settle gives where the avatar ended up.
+        """
+        if user.id in self._avatar_pending:
+            return  # already settling — the first "before" is the true starting point
+        self._avatar_pending[user.id] = old_asset
+        task = asyncio.create_task(self._settle_avatar(user))
+        self._avatar_tasks.add(task)
+        task.add_done_callback(self._avatar_tasks.discard)
+
+    async def _settle_avatar(self, user):
+        try:
+            await asyncio.sleep(AVATAR_SETTLE_SECS)
+        finally:
+            old_asset = self._avatar_pending.pop(user.id, None)
+        new_asset = user.avatar  # read ONCE — the live object can move again mid-loop
+        if _asset_key(old_asset) == _asset_key(new_asset):
+            return  # ended where it started: a phantom flip, nothing to log
+        for guild in self.bot.guilds:
+            member = guild.get_member(user.id)
+            if member is None:
+                continue
+            try:
+                await self._log_avatar_event(member, old_asset, new_asset)
+            except Exception:
+                pass
 
     async def _quarantine_role_spammer(self, member, log_ch, count):
         """Massive self-inflicted reaction-role churn = griefing. Reuse anti-nuke's

@@ -245,5 +245,80 @@ class EveryGuildRecordsTests(unittest.TestCase):
         self.assertEqual(rows, [(str(gid), "leave")])
 
 
+class AvatarSettleTests(unittest.TestCase):
+    """12/7: a stale per-guild copy of the user made discord.py raise
+    on_user_update twice ~0.2 s apart (new -> old, old -> new) for an avatar
+    that never moved, and every server got two embeds. An account-avatar
+    change is now held briefly and only the NET change is logged."""
+
+    def setUp(self):
+        import cogs.mod_log as ml
+        self.ml = ml
+        self._secs = ml.AVATAR_SETTLE_SECS
+        ml.AVATAR_SETTLE_SECS = 0.01
+        self.calls = []
+        self.user = SimpleNamespace(id=7, avatar=self.asset("new"))
+        guilds = [SimpleNamespace(id=g, get_member=lambda uid, g=g: SimpleNamespace(id=uid, gid=g))
+                  for g in (1, 2)]
+        guilds.append(SimpleNamespace(id=3, get_member=lambda uid: None))  # not a member there
+        cog = SimpleNamespace(_avatar_pending={}, _avatar_tasks=set(),
+                              bot=SimpleNamespace(guilds=guilds))
+
+        async def _log_avatar_event(member, old, new, kind="avatar"):
+            self.calls.append((member.gid, self.ml._asset_key(old), self.ml._asset_key(new)))
+        cog._log_avatar_event = _log_avatar_event
+        cog._settle_avatar = lambda user: ml.ModLog._settle_avatar(cog, user)
+        self.cog = cog
+
+    def tearDown(self):
+        self.ml.AVATAR_SETTLE_SECS = self._secs
+
+    @staticmethod
+    def asset(key):
+        return SimpleNamespace(key=key) if key else None
+
+    def run_changes(self, *steps):
+        """steps = (before_key, after_key) pairs, fired back to back like the gateway does."""
+        import asyncio
+
+        async def go():
+            for before, after in steps:
+                self.user.avatar = self.asset(after)
+                self.ml.ModLog._queue_avatar_change(self.cog, self.asset(before), self.user)
+            await asyncio.sleep(0.05)
+        asyncio.run(go())
+
+    def test_real_change_logged_once_per_guild(self):
+        self.run_changes(("old", "new"))
+        self.assertEqual(self.calls, [(1, "old", "new"), (2, "old", "new")])
+
+    def test_phantom_flip_and_back_logs_nothing(self):
+        self.run_changes(("new", "old"), ("old", "new"))
+        self.assertEqual(self.calls, [])
+
+    def test_two_real_changes_in_window_log_the_net_change(self):
+        self.run_changes(("a", "b"), ("b", "c"))
+        self.assertEqual(self.calls, [(1, "a", "c"), (2, "a", "c")])
+
+    def test_default_avatar_to_picture(self):
+        self.run_changes((None, "new"))
+        self.assertEqual(self.calls, [(1, None, "new"), (2, None, "new")])
+
+    def test_pending_cleared_so_the_next_change_logs(self):
+        self.run_changes(("old", "new"))
+        self.assertEqual(self.cog._avatar_pending, {})
+        self.run_changes(("new", "newer"))
+        self.assertEqual(len(self.calls), 4)
+
+    def test_same_picture_never_reaches_the_ledger(self):
+        import asyncio
+        recorded = []
+        cog = SimpleNamespace(_record_identity=lambda *a, **k: recorded.append(a))
+        member = SimpleNamespace(bot=False, guild=SimpleNamespace(id=424242424242424242))
+        asyncio.run(self.ml.ModLog._log_avatar_event(
+            cog, member, self.asset("same"), self.asset("same")))
+        self.assertEqual(recorded, [])
+
+
 if __name__ == "__main__":
     unittest.main()
