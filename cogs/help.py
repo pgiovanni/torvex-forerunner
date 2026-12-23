@@ -216,7 +216,7 @@ class Help(commands.Cog):
             name="Good first steps",
             value="• `/security setup` — Anti-Nuke, quarantine role and channel lockdown\n"
                   "• `/security audit` — find roles with dangerous permissions\n"
-                  "• `/msglog enable` — deletion and edit logging",
+                  "• `/setup mod-log` — pick a channel; deletion, edit and member logging start",
             inline=False)
         embed.set_footer(text=f"Need a hand? {SUPPORT_INVITE}")
         view = config_view(guild.id)

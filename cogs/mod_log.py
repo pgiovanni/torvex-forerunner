@@ -3134,27 +3134,8 @@ class ModLog(commands.Cog):
         name="msglog", description="Message archive + deletion/edit logging (Manage Server)",
         guild_only=True, default_permissions=discord.Permissions(manage_guild=True))
 
-    @msglog.command(name="enable", description="Turn on the message archive + mod-log.")
-    @app_commands.describe(channel="Where delete/edit logs go (defaults to the security mod-log)")
-    @app_commands.checks.has_permissions(manage_guild=True)
-    async def enable_cmd(self, interaction: discord.Interaction,
-                         channel: discord.TextChannel = None):
-        fields = {"msglog_enabled": 1}
-        if channel is not None:
-            fields["msglog_channel_id"] = str(channel.id)
-        cfg = set_config(interaction.guild.id, **fields)
-        target = cfg.get("msglog_channel_id") or cfg.get("modlog_channel_id")
-        msg = ("✅ **Message log enabled** — deletes (with who-deleted-it attribution), "
-               "edits and bulk deletes get logged"
-               + (f" to <#{target}>." if target else
-                  ".\n⚠️ No log channel set — pass `channel:` or nothing will post."))
-        if archives_messages(interaction.guild.id):
-            msg += ("\n🗄️ **Logging Pro archive is on** — text is kept for good, deleted images "
-                    f"for {PRO_MEDIA_DAYS} days, searchable with `/msglog deleted`.")
-        else:
-            msg += ("\n🗄️ **Text is kept for good** — deleted/edited messages stay recoverable. "
-                    f"Images are held {RECENT_HOURS} hours, then swept. `/msglog pro` for longer.")
-        await interaction.response.send_message(msg, ephemeral=True)
+    # Turning the log ON and choosing its channel is `/setup mod-log`
+    # (cogs/setup.py) — one command for it, not two (Paul 12/23).
 
     # ------------------------------------------------------------- Pro
     def _pro_state_lines(self, guild):

@@ -2,7 +2,7 @@
 
 Every slash command **Torvex Forerunner** exposes. Generated from the *live registered command tree* — what Discord actually has synced — plus an AST pass over the cogs, so it cannot drift from the running bot.
 
-- **225 commands** (99 top-level, the rest subcommands) across 41 cogs
+- **224 commands** (99 top-level, the rest subcommands) across 41 cogs
 - Regenerate: `python3 tools/gen_command_docs.py`
 
 ## How to read this
@@ -1206,20 +1206,6 @@ Turn off archiving + logging.
 
 *No parameters.*
 
-#### `/msglog enable`
-
-Turn on the message archive + mod-log.
-
-```
-/msglog enable [channel]
-```
-
-**Access:** Requires **Manage Server** &nbsp;·&nbsp; Server only
-
-| Parameter | Type | Required | Description |
-|---|---|:--:|---|
-| `channel` | channel | No | Where delete/edit logs go (defaults to the security mod-log) *(channel types: text, announcement)* |
-
 #### `/msglog expressions`
 
 Toggle emoji/sticker create/delete/edit logging on or off.
@@ -1292,7 +1278,7 @@ Route deleted-media re-posts to a separate channel (e.g. 18+ staff only).
 
 #### `/msglog names`
 
-Toggle nickname/username/timeout logging on or off.
+Toggle nickname/username logging on or off.
 
 ```
 /msglog names <enabled>
@@ -1302,7 +1288,7 @@ Toggle nickname/username/timeout logging on or off.
 
 | Parameter | Type | Required | Description |
 |---|---|:--:|---|
-| `enabled` | boolean | Yes | On = log nickname, username and timeout changes |
+| `enabled` | boolean | Yes | On = log nickname, username and display-name changes |
 
 #### `/msglog pro`
 
@@ -1526,7 +1512,7 @@ Channel for crate opens, rare drops, and boss kill announcements.
 
 #### `/setup mod-log`
 
-Channel for mod action logs.
+Turn on mod logs and pick the channel they post in.
 
 ```
 /setup mod-log <channel>
@@ -1536,7 +1522,7 @@ Channel for mod action logs.
 
 | Parameter | Type | Required | Description |
 |---|---|:--:|---|
-| `channel` | channel | Yes | The channel for mod logs *(channel types: text, announcement)* |
+| `channel` | channel | Yes | Where deletes, edits, member and server changes get logged *(channel types: text, announcement)* |
 
 #### `/setup rpg-channel`
 

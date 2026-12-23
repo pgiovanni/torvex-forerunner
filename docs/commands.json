@@ -2624,30 +2624,6 @@
    "dm_allowed": false
   },
   {
-   "path": "msglog enable",
-   "description": "Turn on the message archive + mod-log.",
-   "params": [
-    {
-     "name": "channel",
-     "type": "channel",
-     "required": false,
-     "description": "Where delete/edit logs go (defaults to the security mod-log)",
-     "channel_types": [
-      "text",
-      "announcement"
-     ]
-    }
-   ],
-   "signature": "/msglog enable [channel]",
-   "root": "msglog",
-   "cog": "mod_log",
-   "permissions": [
-    "Manage Server"
-   ],
-   "cooldown_seconds": null,
-   "dm_allowed": false
-  },
-  {
    "path": "msglog expressions",
    "description": "Toggle emoji/sticker create/delete/edit logging on or off.",
    "params": [
@@ -2757,13 +2733,13 @@
   },
   {
    "path": "msglog names",
-   "description": "Toggle nickname/username/timeout logging on or off.",
+   "description": "Toggle nickname/username logging on or off.",
    "params": [
     {
      "name": "enabled",
      "type": "boolean",
      "required": true,
-     "description": "On = log nickname, username and timeout changes"
+     "description": "On = log nickname, username and display-name changes"
     }
    ],
    "signature": "/msglog names <enabled>",
@@ -4613,13 +4589,13 @@
   },
   {
    "path": "setup mod-log",
-   "description": "Channel for mod action logs.",
+   "description": "Turn on mod logs and pick the channel they post in.",
    "params": [
     {
      "name": "channel",
      "type": "channel",
      "required": true,
-     "description": "The channel for mod logs",
+     "description": "Where deletes, edits, member and server changes get logged",
      "channel_types": [
       "text",
       "announcement"
@@ -5828,14 +5804,6 @@
    "cog": "mentions",
    "visibility_permissions": [],
    "runtime_permissions": [],
-   "server_owner_only": false
-  },
-  "msglog enable": {
-   "cog": "mod_log",
-   "visibility_permissions": [],
-   "runtime_permissions": [
-    "manage_guild"
-   ],
    "server_owner_only": false
   },
   "msglog pro": {

@@ -195,7 +195,7 @@ class Mentions(commands.Cog):
         if self._modlog() is None or not is_enabled(guild.id, "msglog"):
             await interaction.followup.send(
                 "This server doesn't keep a message log, so there's nothing to look up. "
-                "A server manager can turn it on with `/msglog enable`.", ephemeral=True)
+                "An administrator can turn it on with `/setup mod-log`.", ephemeral=True)
             return
         items, days = await asyncio.to_thread(
             self._query, guild, member, limit, replies, roles, bots)
@@ -248,7 +248,7 @@ class Mentions(commands.Cog):
         if self._modlog() is None or not is_enabled(guild.id, "msglog"):
             await interaction.response.send_message(
                 "This server doesn't keep a message log, so there's nothing to snipe. "
-                "A server manager can turn it on with `/msglog enable`.", ephemeral=True)
+                "An administrator can turn it on with `/setup mod-log`.", ephemeral=True)
             return
         perms = channel.permissions_for(interaction.user)
         if not (perms.view_channel and perms.read_message_history):

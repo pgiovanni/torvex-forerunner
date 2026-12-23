@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from utils.links import config_view, dashboard_url  # noqa: E402
 from utils.quiet_removals import is_quiet  # noqa: E402
+from utils.security_config import get_config, set_config  # noqa: E402
 
 TORVEX_API_URL = os.getenv("TORVEX_API_URL", "http://localhost:5000")
 TORVEX_BOT_KEY = os.getenv("TORVEX_BOT_KEY", "")
@@ -49,6 +50,23 @@ def can_leave(target_id: int, invoked_in: int, operator_guilds: set) -> tuple[bo
     if target_id in operator_guilds or target_id == invoked_in:
         return False, "home"
     return True, ""
+
+
+# What the bot needs in a channel before a log embed can land there.
+MODLOG_NEEDS = (("view_channel", "View Channel"), ("send_messages", "Send Messages"),
+                ("embed_links", "Embed Links"))
+
+
+def modlog_fields(channel_id) -> dict:
+    """What `/setup mod-log` stores. `msglog_channel_id` is the key cogs/mod_log.py
+    posts to; the command used to save `modLogChannelId` to the web API, which
+    nothing reads, so a server could "set" its log channel and get no logs."""
+    return {"msglog_enabled": 1, "msglog_channel_id": str(channel_id)}
+
+
+def modlog_missing(perms) -> list:
+    """Names of the permissions the bot still lacks in the chosen channel."""
+    return [label for attr, label in MODLOG_NEEDS if not getattr(perms, attr, False)]
 
 
 async def _api(method: str, path: str, **kwargs):
@@ -123,7 +141,11 @@ class Setup(commands.Cog):
         embed.add_field(name="💡 Suggestions Channel", value=ch(config.get("suggestionsChannelId")), inline=False)
         embed.add_field(name="👋 Welcome Channel",     value=ch(config.get("welcomeChannelId")),     inline=False)
         embed.add_field(name="🫡 Leaves Channel",       value=ch(os.getenv("GOODBYE_CHANNEL_ID")),    inline=False)
-        embed.add_field(name="🔨 Mod Log Channel",     value=ch(config.get("modLogChannelId")),      inline=False)
+        sec = get_config(interaction.guild.id)
+        modlog = ch(sec.get("msglog_channel_id"))
+        if sec.get("msglog_channel_id") and not sec.get("msglog_enabled"):
+            modlog += " *(logging is off)*"
+        embed.add_field(name="🔨 Mod Log Channel",     value=modlog,                                 inline=False)
         if not config:
             embed.description = ("⚠️ Couldn't read this server's config from the web API. "
                                  "The dashboard below configures the same settings.")
@@ -161,11 +183,32 @@ class Setup(commands.Cog):
     async def welcome_channel(self, interaction: discord.Interaction, channel: discord.TextChannel):
         await self._save(interaction, welcomeChannelId=str(channel.id))
 
-    @setup.command(name="mod-log", description="Channel for mod action logs.")
-    @app_commands.describe(channel="The channel for mod logs")
+    @setup.command(name="mod-log", description="Turn on mod logs and pick the channel they post in.")
+    @app_commands.describe(channel="Where deletes, edits, member and server changes get logged")
     @app_commands.checks.has_permissions(administrator=True)
     async def mod_log(self, interaction: discord.Interaction, channel: discord.TextChannel):
-        await self._save(interaction, modLogChannelId=str(channel.id))
+        if not interaction.guild:
+            await interaction.response.send_message("❌ Must be used in a server.", ephemeral=True)
+            return
+        set_config(interaction.guild.id, **modlog_fields(channel.id))
+        msg = (f"✅ **Mod logs are on** — deletes (with who deleted it), edits, bulk deletes, "
+               f"member and server changes post to {channel.mention}.")
+        missing = modlog_missing(channel.permissions_for(interaction.guild.me))
+        if missing:
+            msg += (f"\n⚠️ I can't post there yet — I'm missing **{', '.join(missing)}** in "
+                    f"{channel.mention}. Grant it and the logs start on their own.")
+        try:
+            from cogs.mod_log import archives_messages, PRO_MEDIA_DAYS, RECENT_HOURS
+            if archives_messages(interaction.guild.id):
+                msg += ("\n🗄️ **Logging Pro archive is on** — text is kept for good, deleted images "
+                        f"for {PRO_MEDIA_DAYS} days, searchable with `/msglog deleted`.")
+            else:
+                msg += ("\n🗄️ **Text is kept for good** — deleted/edited messages stay recoverable. "
+                        f"Images are held {RECENT_HOURS} hours, then swept. `/msglog pro` for longer.")
+        except Exception:
+            pass  # the retention line is a courtesy; the setting is already saved
+        msg += f"\n⚙️ Per-event switches and routing: {dashboard_url(interaction.guild.id)}"
+        await interaction.response.send_message(msg, ephemeral=True)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member):
