@@ -178,7 +178,9 @@ DEFAULTS = {
     # 12/26 (Quark parity diff): four more event classes, one switch each. Off =
     # no embed; the guild_events ledger row is still written.
     "msglog_reorders": 1,            # channels dragged to a new position (category moves ride msglog_channels)
-    "msglog_reactions": 1,           # a member's reaction removed, or a message's reactions cleared
+    "msglog_reactions": 0,           # a member's reaction removed, or a message's reactions cleared.
+                                     # OFF by default (Paul 12/26: "heavy") — and off means nothing is
+                                     # recorded at all, ledger included. Switch on the Mod Logs card.
     "msglog_invites": 1,             # invite created / deleted, with WHO
     "msglog_webhooks": 1,            # webhook created / edited / deleted, with WHO
     # invite attribution ("Invite used" on the join card). On for every server

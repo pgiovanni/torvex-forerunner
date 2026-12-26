@@ -3328,6 +3328,9 @@ class ModLog(commands.Cog):
                          allowed_mentions=discord.AllowedMentions.none())
 
     # ---- reactions removed / cleared (gateway; Discord keeps no audit entry) ----
+    # Opt-in per guild (msglog_reactions, default 0): the one event class here
+    # that members generate by the hundred, so unlike the others it writes
+    # nothing — no embed, no ledger row — until a server switches it on.
     def _reaction_allowed(self, guild_id, user_id, now=None):
         """Rate limit: REACTLOG_LIMIT removals per member per window. Toggling
         a reaction on and off is free and fast — without this one member can
@@ -3355,7 +3358,9 @@ class ModLog(commands.Cog):
         if member is not None and member.bot:
             return
         cfg = get_config(guild.id)
-        log_ch = self._post_channel(guild, cfg, "reactions") if cfg.get("msglog_reactions", 1) else None
+        if not cfg.get("msglog_reactions", 0):
+            return   # off by default, and off = no ledger row either (volume)
+        log_ch = self._post_channel(guild, cfg, "reactions")
         if self._skip_logging(cfg, payload.channel_id, log_ch):
             return
         if not self._reaction_allowed(guild.id, payload.user_id):
@@ -3388,7 +3393,9 @@ class ModLog(commands.Cog):
         if guild is None:
             return
         cfg = get_config(guild.id)
-        log_ch = self._post_channel(guild, cfg, "reactions") if cfg.get("msglog_reactions", 1) else None
+        if not cfg.get("msglog_reactions", 0):
+            return   # off by default, and off = no ledger row either (volume)
+        log_ch = self._post_channel(guild, cfg, "reactions")
         if self._skip_logging(cfg, payload.channel_id, log_ch):
             return
         what = f"every {emoji} reaction" if emoji else "all reactions"
@@ -4106,7 +4113,7 @@ class ModLog(commands.Cog):
             f"Channels: {'🟢' if cfg.get('msglog_channels', 1) else '🔴'} · "
             f"Expressions: {'🟢' if cfg.get('msglog_expressions', 1) else '🔴'} · "
             f"Reorders: {'🟢' if cfg.get('msglog_reorders', 1) else '🔴'} · "
-            f"Reactions: {'🟢' if cfg.get('msglog_reactions', 1) else '🔴'} · "
+            f"Reactions: {'🟢' if cfg.get('msglog_reactions', 0) else '🔴'} · "
             f"Invites: {'🟢' if cfg.get('msglog_invites', 1) else '🔴'} · "
             f"Webhooks: {'🟢' if cfg.get('msglog_webhooks', 1) else '🔴'}",
         ]

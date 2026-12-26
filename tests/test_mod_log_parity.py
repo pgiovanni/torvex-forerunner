@@ -132,7 +132,7 @@ class Events(unittest.TestCase):
         ml.DB_PATH = os.path.join(self.tmp, "messages.db")
         ml.MEDIA_DIR = os.path.join(self.tmp, "media_cache")
         self._get = ml.get_config
-        self.cfg = {"msglog_enabled": 1, "msglog_channel_id": 900}
+        self.cfg = {"msglog_enabled": 1, "msglog_channel_id": 900, "msglog_reactions": 1}
         ml.get_config = lambda gid: dict(self.cfg)
         self._ok, self._note = ml.perm_failures.ok, ml.perm_failures.note
         ml.perm_failures.ok = lambda *a, **k: None
@@ -358,11 +358,14 @@ class Events(unittest.TestCase):
         self.assertTrue(self.cog._reaction_allowed(GID, 42, now=ml.time.time() + ml.REACTLOG_WINDOW + 1))
         self.assertTrue(self.cog._reaction_allowed(GID, 43))              # per member
 
-    def test_reaction_switch_off_keeps_ledger(self):
-        self.cfg["msglog_reactions"] = 0
+    def test_reactions_are_off_by_default_and_off_records_nothing(self):
+        from utils import security_config
+        self.assertEqual(security_config.DEFAULTS["msglog_reactions"], 0)
+        del self.cfg["msglog_reactions"]              # a guild that never touched the switch
         run(self.cog.on_raw_reaction_remove(self._payload()))
+        run(self.cog.on_raw_reaction_clear(_NS(guild_id=GID, channel_id=7, message_id=1234)))
         self.assertEqual(self.embeds(), [])
-        self.assertEqual(len(self.rows()), 1)
+        self.assertEqual(self.rows(), [])             # no ledger row either
 
     def test_reactions_cleared(self):
         run(self.cog.on_raw_reaction_clear(_NS(guild_id=GID, channel_id=7, message_id=1234)))
