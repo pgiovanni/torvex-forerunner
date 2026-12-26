@@ -169,9 +169,21 @@ DEFAULTS = {
     "msglog_roles_channel_id": None,         # role create / delete / edit
     "msglog_expressions_channel_id": None,   # emoji + sticker create / delete
     "msglog_automod_channel_id": None,       # AutoMod blocks + rule changes
+    "msglog_reactions_channel_id": None,     # reactions removed / cleared
+    "msglog_invites_channel_id": None,       # invites created / deleted
+    "msglog_webhooks_channel_id": None,      # webhooks created / edited / deleted
     "msglog_ignore_channels": [],    # channels never LOGGED (still archived)
     "msglog_members": 1,             # member lifecycle: join (w/ invite used), leave, kick/ban/unban w/ WHO+reason
     "msglog_roles": 1,               # member role add/remove (w/ WHO) + role create/delete/edit; own-bot changes never logged
+    # 12/26 (Quark parity diff): four more event classes, one switch each. Off =
+    # no embed; the guild_events ledger row is still written.
+    "msglog_reorders": 1,            # channels dragged to a new position (category moves ride msglog_channels)
+    "msglog_reactions": 1,           # a member's reaction removed, or a message's reactions cleared
+    "msglog_invites": 1,             # invite created / deleted, with WHO
+    "msglog_webhooks": 1,            # webhook created / edited / deleted, with WHO
+    # invite attribution ("Invite used" on the join card). On for every server
+    # by default (Paul 12/26); it was an .env list of three guilds before.
+    "invite_tracking": 1,
     # member updates — one switch per kind (12/7), each independent; off = no
     # embed, the identity ledger row is still written. All on the dashboard card.
     "msglog_names": 1,               # username / display name / nickname changes

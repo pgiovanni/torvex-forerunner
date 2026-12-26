@@ -28,8 +28,11 @@ UI invites default to 7-day expiry / optional max-uses; a maxed-out invite is
 DELETED by Discord the instant it's consumed, so attribution also watches for
 codes that vanish between snapshots (see `pick_used_invite`).
 
-ATTRIBUTION runs in every guild listed in INVITE_TRACK_GUILDS (defaults to
-ALTGUARD_GUILD_ID, i.e. unchanged for an existing deployment). LOCKDOWN stays
+ATTRIBUTION runs in EVERY guild by default (Paul 12/26: "turn on invite used
+on join by default") — the per-guild `invite_tracking` config key, a switch on
+the dashboard's Mod Logs card, turns it off. It was an .env list
+(INVITE_TRACK_GUILDS) before, so a new server's join card never showed the
+invite. A guild where the bot can't list invites is skipped. LOCKDOWN stays
 pinned to the home guild — it denies @everyone Create-Invite server-wide, which
 is a policy call nobody should be able to trigger on someone else's server by
 being on a list. Bot needs **Manage Server** (list/delete invites) + **Create
@@ -39,6 +42,7 @@ import os
 import sys
 import time
 import hmac
+import asyncio
 import hashlib
 import sqlite3
 import logging
@@ -49,7 +53,7 @@ from discord import app_commands
 from discord.ext import commands
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from utils.security_config import is_enabled  # noqa: E402
+from utils.security_config import is_enabled, get_config  # noqa: E402
 
 log = logging.getLogger("invites")
 
@@ -62,13 +66,8 @@ def _env_int(name, default=0):
 
 
 GUILD_ID = _env_int("ALTGUARD_GUILD_ID")
-# Guilds whose joins we attribute. Recording who invited whom puts another
-# server's join data on the OPERATOR's disk, so this is an operator grant (same
-# reasoning as mod_log's MSGLOG_ARCHIVE_GUILDS) rather than something a guild
-# admin can switch on for us. Unset = home guild only = pre-existing behaviour.
-TRACK_GUILDS = {int(g) for g in os.environ.get(
-    "INVITE_TRACK_GUILDS", os.environ.get("ALTGUARD_GUILD_ID", "")
-).replace(",", " ").split() if g.strip().isdigit()}
+# seconds between guilds when priming every invite cache at startup
+PRIME_PAUSE = 0.4
 INVITE_CHANNEL_ID = _env_int("INVITE_CHANNEL_ID")          # where minted invites point (else system channel)
 # codes to never purge during lockdown (e.g. the Disboard listing invite), comma/space separated
 INVITE_KEEP = {c.strip() for c in os.environ.get("INVITE_KEEP", "").replace(",", " ").split() if c.strip()}
@@ -131,6 +130,7 @@ class Invites(commands.Cog):
         self._expiry = {}         # guild_id -> {code: expires_at unix ts} (timed invites only)
         self._vanity = {}         # guild_id -> vanity uses
         self._recent_gone = {}    # guild_id -> {code: (inviter_id, deleted_at)}
+        self._no_access = set()   # guild ids already warned about (can't list invites)
         with self._conn() as c:
             c.execute(
                 """CREATE TABLE IF NOT EXISTS invites_meta (
@@ -171,14 +171,18 @@ class Invites(commands.Cog):
 
     # ---------------------------------------------------------------- cache
     async def _refresh_cache(self, guild):
-        """Snapshot current invite use-counts. Needs Manage Server; silent no-op if not."""
+        """Snapshot current invite use-counts. Needs permission to list the
+        guild's invites; a guild that refuses is skipped (one journal line)."""
         try:
             invites = await guild.invites()
         except discord.Forbidden:
-            log.warning("missing Manage Server in %s — invite tracking disabled", guild.id)
+            if guild.id not in self._no_access:
+                self._no_access.add(guild.id)
+                log.warning("can't list invites in %s — no invite attribution there", guild.id)
             return None
         except discord.HTTPException:
             return None
+        self._no_access.discard(guild.id)
         self._cache[guild.id] = {
             inv.code: (inv.uses or 0, str(inv.inviter.id) if inv.inviter else None)
             for inv in invites
@@ -194,19 +198,27 @@ class Invites(commands.Cog):
         return invites
 
     def _tracked(self, guild) -> bool:
-        return bool(guild) and guild.id in TRACK_GUILDS
+        """Per-guild switch, read live (5 s config cache) — default ON."""
+        if not guild:
+            return False
+        try:
+            return bool(get_config(guild.id).get("invite_tracking", 1))
+        except Exception:
+            return True
 
     @commands.Cog.listener()
     async def on_ready(self):
-        # Prime every tracked guild we're actually in. Attribution is a diff
-        # against this snapshot, so a guild with no primed cache can never
-        # attribute anything — priming is not optional bookkeeping.
-        for gid in TRACK_GUILDS:
-            g = self.bot.get_guild(gid)
-            if g is None:
+        # Prime every guild we're in. Attribution is a diff against this
+        # snapshot, so a guild with no primed cache can never attribute
+        # anything — priming is not optional bookkeeping.
+        primed = 0
+        for g in list(self.bot.guilds):
+            if not self._tracked(g):
                 continue
-            await self._refresh_cache(g)
-            log.info("invite cache primed for %s (%d codes)", g.id, len(self._cache.get(g.id, {})))
+            if await self._refresh_cache(g) is not None:
+                primed += 1
+            await asyncio.sleep(PRIME_PAUSE)
+        log.info("invite cache primed for %d of %d guilds", primed, len(self.bot.guilds))
 
     @commands.Cog.listener()
     async def on_guild_join(self, guild):
@@ -217,8 +229,10 @@ class Invites(commands.Cog):
 
     @commands.Cog.listener()
     async def on_invite_create(self, invite):
-        if self._tracked(invite.guild):
-            self._cache.setdefault(invite.guild.id, {})[invite.code] = (
+        # only into a PRIMED cache: a snapshot holding just this one code would
+        # make every older invite look freshly used on the next join
+        if self._tracked(invite.guild) and invite.guild.id in self._cache:
+            self._cache[invite.guild.id][invite.code] = (
                 invite.uses or 0, str(invite.inviter.id) if invite.inviter else None)
             if invite.expires_at:
                 self._expiry.setdefault(invite.guild.id, {})[invite.code] = invite.expires_at.timestamp()
@@ -239,6 +253,13 @@ class Invites(commands.Cog):
         if not self._tracked(member.guild) or member.bot:
             return
         guild = member.guild
+        if guild.id not in self._cache:
+            # No snapshot to diff against (tracking was just switched on, or the
+            # startup prime was refused). Diffing against nothing would pin the
+            # join on any invite that has ever been used — take the snapshot now
+            # and leave THIS join unattributed.
+            await self._refresh_cache(guild)
+            return
         before = dict(self._cache.get(guild.id, {}))
         ebefore = dict(self._expiry.get(guild.id, {}))
         vbefore = self._vanity.get(guild.id, 0)
@@ -305,7 +326,8 @@ class Invites(commands.Cog):
                 "VALUES (?,?,?,?,?,?)",
                 (invite.code, str(guild.id), str(owner_id) if owner_id else None, label, kind, time.time()),
             )
-        self._cache.setdefault(guild.id, {})[invite.code] = (invite.uses or 0, str(self.bot.user.id))
+        if guild.id in self._cache:   # never start a partial snapshot (see on_invite_create)
+            self._cache[guild.id][invite.code] = (invite.uses or 0, str(self.bot.user.id))
         return invite
 
     # ---------------------------------------------------------------- commands

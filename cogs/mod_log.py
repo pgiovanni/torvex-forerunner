@@ -630,6 +630,64 @@ def perm_diff_lines(b_allow, b_deny, a_allow, a_deny):
     return lines
 
 
+CHAN_MOVE_SETTLE = 3.0      # one drag fires an update per shifted channel — collect this long, post once
+CHAN_MOVE_ACTOR_SECS = 20.0 # how long a channel_update audit actor stays usable for a reorder
+CHAN_MOVE_MAX_LINES = 15
+REACTLOG_WINDOW = 60.0      # per-member reaction-removal rate limit window
+REACTLOG_LIMIT = 5          # removals logged per window; the rest are dropped (toggle spam)
+
+
+def channel_move_lines(moves, limit=CHAN_MOVE_MAX_LINES):
+    """Lines for a settled batch of channel moves → (category_lines, reorder_lines).
+
+    `moves` = dicts with: where (mention / bold name), from_cat / to_cat
+    (category NAME or None), cat_changed, from_pos / to_pos (0-based, as
+    Discord stores them), synced (True / False / None = unknown).
+    A move that ended where it started is dropped. A category change is its
+    own line — it can change who sees the channel, a reorder can't — and never
+    also listed as a reorder. Reorders show the biggest jump first: dragging one
+    channel shifts every sibling by one, and the dragged one is the story."""
+    cat, pos = [], []
+    for m in moves:
+        if m.get("cat_changed"):
+            if m.get("from_cat") == m.get("to_cat"):
+                continue   # moved out and back inside the window
+            dest = f"moved to **{m['to_cat']}**" if m.get("to_cat") else "moved out of its category"
+            src = f" (from **{m['from_cat']}**)" if m.get("from_cat") else " (had no category)"
+            sync = {True: " · permissions synced with the category",
+                    False: " · keeps its own permissions"}.get(m.get("synced"), "")
+            cat.append(f"{m['where']} {dest}{src}{sync}")
+        elif m.get("from_pos") != m.get("to_pos") and m.get("from_pos") is not None \
+                and m.get("to_pos") is not None:
+            d = m["to_pos"] - m["from_pos"]
+            inside = f" in **{m['to_cat']}**" if m.get("to_cat") else ""
+            pos.append((abs(d), f"{m['where']} moved {'down' if d > 0 else 'up'}{inside}: "
+                                f"position {m['from_pos'] + 1} → {m['to_pos'] + 1}"))
+    pos.sort(key=lambda t: -t[0])
+    lines = [t[1] for t in pos]
+    if len(lines) > limit:
+        lines = lines[:limit] + [f"…and {len(lines) - limit} more shifted"]
+    return cat, lines
+
+
+def invite_lines(code, channel, max_age, max_uses, uses, temporary, deleted, now=None):
+    """Description lines for an invite created / deleted embed."""
+    lines = [f"`discord.gg/{code}`" + (f" → {channel}" if channel else "")]
+    if deleted:
+        if uses is not None:
+            lines.append(f"used {uses} time{'s' if uses != 1 else ''}")
+    else:
+        if max_age:
+            lines.append(f"expires <t:{int((now or time.time()) + int(max_age))}:R>")
+        else:
+            lines.append("never expires")
+        if max_uses:
+            lines.append(f"max uses: {max_uses}")
+        if temporary:
+            lines.append("temporary membership (kicked on disconnect unless given a role)")
+    return lines
+
+
 # When OUR bot bulk-deletes on a mod's behalf (/prune-messages), the audit log
 # names the bot and Discord drops the X-Audit-Log-Reason on bulk deletes
 # (verified live) — so the moderation cog registers the invoker here instead.
@@ -710,6 +768,10 @@ class ModLog(commands.Cog):
         self._avatar_tasks = set()      # settle tasks (held so they aren't garbage-collected mid-sleep)
         self._rolelog_hits = {}         # user_id -> [timestamps] for role-log rate limiting
         self._rolelog_cd = {}           # user_id -> cooldown-until ts (logs suppressed while spamming)
+        self._chan_moves = {}           # guild_id -> {"items": {channel_id: move dict}, "last": ts} still settling
+        self._chan_move_tasks = set()   # settle tasks (held so they aren't garbage-collected mid-sleep)
+        self._chan_move_actor = {}      # guild_id -> channel_update audit actor {"by_id","by_name","ts"}
+        self._reactlog_hits = {}        # (guild_id, user_id) -> [timestamps] for reaction-log rate limiting
         self._bytes_since_cap_check = 0  # fresh cache writes since the last size-cap enforcement
         self._selfdel = {}              # (guild_id, author_id) -> {"times": [...], "episode": {...}|None}
         os.makedirs(MEDIA_DIR, exist_ok=True)
@@ -1436,6 +1498,9 @@ class ModLog(commands.Cog):
         "roles":        "msglog_roles_channel_id",         # role create / delete / edit
         "expressions":  "msglog_expressions_channel_id",   # emoji + sticker create / delete
         "automod":      "msglog_automod_channel_id",       # AutoMod blocks + rule changes
+        "reactions":    "msglog_reactions_channel_id",     # reactions removed / cleared
+        "invites":      "msglog_invites_channel_id",       # invites created / deleted
+        "webhooks":     "msglog_webhooks_channel_id",      # webhooks created / edited / deleted
         "mod":          "mod_log_channel_id",              # timeouts — beside the moderation cog's own actions
     }
 
@@ -2181,7 +2246,22 @@ class ModLog(commands.Cog):
             return
         if entry.action in (A.channel_create, A.channel_delete, A.channel_update,
                             A.overwrite_create, A.overwrite_update, A.overwrite_delete):
+            if entry.action is A.channel_update and (
+                    hasattr(entry.changes.before, "position")
+                    or hasattr(entry.changes.after, "position")):
+                # a drag: the gateway channel updates carry no actor, this does
+                self._chan_move_actor[guild.id] = {
+                    "by_id": entry.user_id,
+                    "by_name": str(entry.user) if entry.user else None, "ts": time.time()}
             await self._log_channel_event(entry)
+            return
+        if entry.action in tuple(getattr(A, n) for n in (
+                "invite_create", "invite_delete") if hasattr(A, n)):
+            await self._log_invite_event(entry)
+            return
+        if entry.action in tuple(getattr(A, n) for n in (
+                "webhook_create", "webhook_update", "webhook_delete") if hasattr(A, n)):
+            await self._log_webhook_event(entry)
             return
         if entry.action in (A.emoji_create, A.emoji_delete, A.emoji_update,
                             A.sticker_create, A.sticker_delete, A.sticker_update):
@@ -2936,7 +3016,8 @@ class ModLog(commands.Cog):
         as role events). Own-bot changes ARE logged, unlike member-role ones:
         overwrite edits made through the bot (REST tooling, lockdowns) are
         exactly the kind of change the log must show, and they're rare enough
-        not to be noise. Position-only channel reorders are skipped."""
+        not to be noise. Reorders and category moves are NOT here — the audit
+        entry carries no parent, so on_guild_channel_update handles both."""
         guild = entry.guild
         cfg = get_config(guild.id)
         # embed only if the kind is on and routed; the ledger row is written regardless
@@ -2984,7 +3065,13 @@ class ModLog(commands.Cog):
                 color = COLOR_CHANNEL
                 diffs = perm_diff_lines(pd(b, "allow"), pd(b, "deny"), pd(a, "allow"), pd(a, "deny"))
             if not diffs:
-                return
+                if entry.action is A.overwrite_update:
+                    return
+                # Added to (or dropped from) the channel's permission list with
+                # nothing ticked. Still a change: the entry now exists, and the
+                # next edit to it reads as "edited", not "added".
+                diffs = ["no permissions set yet" if entry.action is A.overwrite_create
+                         else "no permissions were set on it"]
             lines = [f"{where} — {subject}"] + diffs
 
         is_ow = entry.action in (A.overwrite_create, A.overwrite_update, A.overwrite_delete)
@@ -3000,6 +3087,268 @@ class ModLog(commands.Cog):
             embed.add_field(name="Reason", value=_trunc(entry.reason), inline=False)
         embed.set_footer(text=f"Channel ID {target_id}")
         await self._post(log_ch, "post the channel-change log", embed=embed, allowed_mentions=discord.AllowedMentions.none())
+
+    # ---- channel reorders + category moves (gateway; the audit log has no parent) ----
+    @commands.Cog.listener()
+    async def on_guild_channel_update(self, before, after):
+        cat_changed = getattr(before, "category_id", None) != getattr(after, "category_id", None)
+        if not cat_changed and getattr(before, "position", None) == getattr(after, "position", None):
+            return
+        guild = after.guild
+        buf = self._chan_moves.get(guild.id)
+        fresh = buf is None
+        if fresh:
+            buf = self._chan_moves[guild.id] = {"items": {}, "last": 0.0}
+        buf["last"] = time.time()
+        item = buf["items"].get(after.id)
+        if item is None:   # keep the FIRST "from": several updates in one window net out
+            item = buf["items"][after.id] = {
+                "id": after.id,
+                "from_cat": getattr(getattr(before, "category", None), "name", None),
+                "from_cat_id": getattr(before, "category_id", None),
+                "from_pos": getattr(before, "position", None), "cat_changed": False}
+        item.update(
+            name=after.name, where=after.mention,
+            to_cat=getattr(getattr(after, "category", None), "name", None),
+            to_cat_id=getattr(after, "category_id", None),
+            to_pos=getattr(after, "position", None),
+            cat_changed=item["from_cat_id"] != getattr(after, "category_id", None),
+            synced=(getattr(after, "permissions_synced", None)
+                    if getattr(after, "category_id", None) else None))
+        if fresh:
+            t = asyncio.create_task(self._settle_channel_moves(guild))
+            self._chan_move_tasks.add(t)
+            t.add_done_callback(self._chan_move_tasks.discard)
+
+    async def _settle_channel_moves(self, guild):
+        try:
+            while True:
+                buf = self._chan_moves.get(guild.id)
+                if buf is None:
+                    return
+                wait = buf["last"] + CHAN_MOVE_SETTLE - time.time()
+                if wait <= 0:
+                    break
+                await asyncio.sleep(wait)
+            buf = self._chan_moves.pop(guild.id, None)
+            if buf:
+                await self._flush_channel_moves(guild, list(buf["items"].values()))
+        except Exception:
+            self._chan_moves.pop(guild.id, None)
+
+    async def _flush_channel_moves(self, guild, moves):
+        cat_lines, pos_lines = channel_move_lines(moves)
+        if not cat_lines and not pos_lines:
+            return
+        cfg = get_config(guild.id)
+        actor = self._chan_move_actor.get(guild.id)
+        if actor and time.time() - actor["ts"] > CHAN_MOVE_ACTOR_SECS:
+            actor = None
+        by_uid = actor["by_id"] if actor else None
+        by_name = actor["by_name"] if actor else None
+        # ledger: one row per channel that changed category (searchable by the
+        # channel id), one row for the reorder as a whole
+        for m in moves:
+            if m.get("cat_changed") and m.get("from_cat_id") != m.get("to_cat_id"):
+                one, _ = channel_move_lines([m])
+                self._record_guild_event(
+                    guild.id, "channel", "move", "channel", m["id"], m.get("name"),
+                    lines=[ln.replace(m["where"], f"#{m.get('name')}") for ln in one],
+                    by_uid=by_uid, by_name=by_name,
+                    changes=[{"key": "category", "before": m.get("from_cat"), "after": m.get("to_cat")},
+                             {"key": "category_id", "before": m.get("from_cat_id"),
+                              "after": m.get("to_cat_id")}])
+        if pos_lines:
+            names = {m["where"]: f"#{m.get('name')}" for m in moves}
+            plain = pos_lines
+            for k, v in names.items():
+                plain = [ln.replace(k, v) for ln in plain]
+            self._record_guild_event(guild.id, "channel", "reorder", "guild", guild.id, guild.name,
+                                     lines=plain, by_uid=by_uid, by_name=by_name)
+        show = []
+        if cat_lines and cfg.get("msglog_channels", 1):
+            show += cat_lines
+        if pos_lines and cfg.get("msglog_reorders", 1):
+            show += pos_lines
+        log_ch = self._post_channel(guild, cfg, "channels") if show else None
+        if log_ch is None:
+            return
+        embed = discord.Embed(
+            title="📂 Channel moved to another category" if cat_lines and cfg.get("msglog_channels", 1)
+            else "↕️ Channels reordered",
+            color=COLOR_CHANNEL, description=_trunc("\n".join(show), 4000))
+        if actor:
+            embed.add_field(name="By", value=self._mod_line(actor), inline=True)
+        await self._post(log_ch, "post the channel-move log", embed=embed,
+                         allowed_mentions=discord.AllowedMentions.none())
+
+    # ---- invites created / deleted (audit: carries WHO) ----
+    async def _log_invite_event(self, entry):
+        guild = entry.guild
+        cfg = get_config(guild.id)
+        deleted = entry.action is discord.AuditLogAction.invite_delete
+        cs = entry.changes.before if deleted else entry.changes.after
+        code = getattr(cs, "code", None) or "?"
+        ch = getattr(cs, "channel", None)
+        ch_txt = f"<#{ch.id}>" if getattr(ch, "id", None) else None
+        inviter = getattr(cs, "inviter", None)
+        lines = invite_lines(code, ch_txt, getattr(cs, "max_age", None), getattr(cs, "max_uses", None),
+                             getattr(cs, "uses", None), getattr(cs, "temporary", None), deleted)
+        inviter_id = getattr(inviter, "id", None)
+        if deleted and inviter_id and inviter_id != entry.user_id:
+            lines.append(f"created by <@{inviter_id}>")
+        self._record_guild_event(guild.id, "invite", "delete" if deleted else "create",
+                                 "invite", code, code, entry=entry,
+                                 lines=[ln.replace(ch_txt, f"#{getattr(ch, 'name', None) or ch.id}")
+                                        if ch_txt else ln for ln in lines])
+        log_ch = self._post_channel(guild, cfg, "invites") if cfg.get("msglog_invites", 1) else None
+        if log_ch is None:
+            return
+        embed = discord.Embed(title="🗑️ Invite deleted" if deleted else "✉️ Invite created",
+                              color=COLOR_MOD_DELETE if deleted else COLOR_JOIN,
+                              description=_trunc("\n".join(lines), 4000))
+        embed.add_field(name="By", value=self._mod_line(
+            {"by_id": entry.user_id, "by_name": str(entry.user) if entry.user else None}), inline=True)
+        if entry.reason:
+            embed.add_field(name="Reason", value=_trunc(entry.reason), inline=False)
+        embed.set_footer(text=f"Invite {code}")
+        await self._post(log_ch, "post the invite log", embed=embed,
+                         allowed_mentions=discord.AllowedMentions.none())
+
+    # ---- webhooks created / edited / deleted (audit: carries WHO) ----
+    async def _log_webhook_event(self, entry):
+        guild = entry.guild
+        cfg = get_config(guild.id)
+        A = discord.AuditLogAction
+        b, a = entry.changes.before, entry.changes.after
+        target_id = getattr(entry.target, "id", None)
+        name = (getattr(a, "name", None) or getattr(b, "name", None)
+                or getattr(entry.target, "name", None) or f"ID {target_id}")
+        ch = getattr(a, "channel", None) or getattr(b, "channel", None)
+        ch_txt = f"<#{ch.id}>" if getattr(ch, "id", None) else None
+        head = f"**{_plain(str(name))}**" + (f" in {ch_txt}" if ch_txt else "")
+        if entry.action is A.webhook_create:
+            title, color, lines = "🪝 Webhook created", COLOR_JOIN, [head]
+        elif entry.action is A.webhook_delete:
+            title, color, lines = "🗑️ Webhook deleted", COLOR_MOD_DELETE, [head]
+        else:
+            diffs = []
+            if hasattr(b, "name") or hasattr(a, "name"):
+                diffs.append(f"name: `{getattr(b, 'name', '?')}` → `{getattr(a, 'name', '?')}`")
+            if hasattr(b, "channel") or hasattr(a, "channel"):
+                def cm(o):
+                    c = getattr(o, "channel", None)
+                    return f"<#{c.id}>" if getattr(c, "id", None) else "?"
+                diffs.append(f"channel: {cm(b)} → {cm(a)}")
+            if hasattr(b, "avatar") or hasattr(a, "avatar"):
+                diffs.append("avatar changed")
+            if not diffs:
+                return
+            title, color, lines = "✏️ Webhook edited", COLOR_EDIT, [head] + diffs
+        self._record_guild_event(guild.id, "webhook", entry.action.name.split("_")[-1],
+                                 "webhook", target_id, name, entry=entry,
+                                 lines=[ln.replace(ch_txt, f"#{getattr(ch, 'name', None) or ch.id}")
+                                        if ch_txt else ln for ln in lines])
+        log_ch = self._post_channel(guild, cfg, "webhooks") if cfg.get("msglog_webhooks", 1) else None
+        if log_ch is None:
+            return
+        embed = discord.Embed(title=title, color=color, description=_trunc("\n".join(lines), 4000))
+        embed.add_field(name="By", value=self._mod_line(
+            {"by_id": entry.user_id, "by_name": str(entry.user) if entry.user else None}), inline=True)
+        if entry.reason:
+            embed.add_field(name="Reason", value=_trunc(entry.reason), inline=False)
+        embed.set_footer(text=f"Webhook ID {target_id}")
+        await self._post(log_ch, "post the webhook log", embed=embed,
+                         allowed_mentions=discord.AllowedMentions.none())
+
+    # ---- reactions removed / cleared (gateway; Discord keeps no audit entry) ----
+    def _reaction_allowed(self, guild_id, user_id, now=None):
+        """Rate limit: REACTLOG_LIMIT removals per member per window. Toggling
+        a reaction on and off is free and fast — without this one member can
+        flood the log and the ledger."""
+        now = now or time.time()
+        key = (guild_id, user_id)
+        hits = [t for t in self._reactlog_hits.get(key, ()) if now - t < REACTLOG_WINDOW]
+        ok = len(hits) < REACTLOG_LIMIT
+        if ok:
+            hits.append(now)
+        self._reactlog_hits[key] = hits
+        if len(self._reactlog_hits) > 5000:   # bound the map
+            self._reactlog_hits = {k: v for k, v in self._reactlog_hits.items()
+                                   if v and now - v[-1] < REACTLOG_WINDOW}
+        return ok
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent):
+        if payload.guild_id is None:
+            return
+        guild = self.bot.get_guild(payload.guild_id)
+        if guild is None or payload.user_id == self.bot.user.id:
+            return
+        member = guild.get_member(payload.user_id)
+        if member is not None and member.bot:
+            return
+        cfg = get_config(guild.id)
+        log_ch = self._post_channel(guild, cfg, "reactions") if cfg.get("msglog_reactions", 1) else None
+        if self._skip_logging(cfg, payload.channel_id, log_ch):
+            return
+        if not self._reaction_allowed(guild.id, payload.user_id):
+            return
+        emoji = str(payload.emoji)
+        jump = f"https://discord.com/channels/{guild.id}/{payload.channel_id}/{payload.message_id}"
+        self._record_guild_event(
+            guild.id, "reaction", "remove", "member", payload.user_id,
+            str(member) if member else None, by_uid=payload.user_id,
+            by_name=str(member) if member else None,
+            lines=[f"{emoji} removed from message {payload.message_id} in channel {payload.channel_id}"],
+            changes=[{"key": "emoji", "before": emoji, "after": None},
+                     {"key": "message_id", "before": str(payload.message_id), "after": None},
+                     {"key": "channel_id", "before": str(payload.channel_id), "after": None}])
+        if log_ch is None:
+            return
+        who = self._member_line(member) if member else await self._user_line(None, payload.user_id)
+        embed = discord.Embed(title="➖ Reaction removed", color=COLOR_LEAVE, description=who)
+        embed.add_field(name="Emoji", value=emoji + (f" `{payload.emoji.name}`"
+                                                     if payload.emoji.id else ""), inline=True)
+        embed.add_field(name="Message", value=f"<#{payload.channel_id}> · [jump]({jump})", inline=True)
+        embed.set_footer(text=f"User ID {payload.user_id}")
+        await self._post(log_ch, "post the reaction log", embed=embed,
+                         allowed_mentions=discord.AllowedMentions.none())
+
+    async def _log_reaction_clear(self, payload, emoji=None):
+        if payload.guild_id is None:
+            return
+        guild = self.bot.get_guild(payload.guild_id)
+        if guild is None:
+            return
+        cfg = get_config(guild.id)
+        log_ch = self._post_channel(guild, cfg, "reactions") if cfg.get("msglog_reactions", 1) else None
+        if self._skip_logging(cfg, payload.channel_id, log_ch):
+            return
+        what = f"every {emoji} reaction" if emoji else "all reactions"
+        jump = f"https://discord.com/channels/{guild.id}/{payload.channel_id}/{payload.message_id}"
+        self._record_guild_event(
+            guild.id, "reaction", "clear", "message", payload.message_id, None,
+            lines=[f"{what} cleared from message {payload.message_id} in channel {payload.channel_id}"],
+            changes=[{"key": "emoji", "before": emoji or "all", "after": None},
+                     {"key": "channel_id", "before": str(payload.channel_id), "after": None}])
+        if log_ch is None:
+            return
+        embed = discord.Embed(
+            title="🧹 Reactions cleared", color=COLOR_MOD_DELETE,
+            description=f"{what} removed from a message in <#{payload.channel_id}> · [jump]({jump})\n"
+                        f"Discord doesn't record who cleared them.")
+        embed.set_footer(text=f"Message ID {payload.message_id}")
+        await self._post(log_ch, "post the reaction log", embed=embed,
+                         allowed_mentions=discord.AllowedMentions.none())
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_clear(self, payload: discord.RawReactionClearEvent):
+        await self._log_reaction_clear(payload)
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_clear_emoji(self, payload: discord.RawReactionClearEmojiEvent):
+        await self._log_reaction_clear(payload, emoji=str(payload.emoji))
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member):
@@ -3445,12 +3794,15 @@ class ModLog(commands.Cog):
         limit="How many (1–40, default 25)")
     @app_commands.choices(kind=[
         app_commands.Choice(name="roles (create/delete/edit)", value="role"),
-        app_commands.Choice(name="channels (create/delete/edit)", value="channel"),
+        app_commands.Choice(name="channels (create/delete/edit/move)", value="channel"),
         app_commands.Choice(name="channel permissions", value="overwrite"),
         app_commands.Choice(name="member role changes", value="member_roles"),
         app_commands.Choice(name="emoji", value="emoji"),
         app_commands.Choice(name="stickers", value="sticker"),
         app_commands.Choice(name="AutoMod rules", value="automod_rule"),
+        app_commands.Choice(name="invites (create/delete)", value="invite"),
+        app_commands.Choice(name="webhooks", value="webhook"),
+        app_commands.Choice(name="reactions removed", value="reaction"),
     ])
     @app_commands.checks.has_permissions(manage_guild=True)
     async def audit_cmd(self, interaction: discord.Interaction, kind: str = None,
@@ -3684,7 +4036,11 @@ class ModLog(commands.Cog):
             f"Timeouts: {'🟢' if cfg.get('msglog_timeouts', 1) else '🔴'} · "
             f"AutoMod: {'🟢' if cfg.get('msglog_automod', 1) else '🔴'} · "
             f"Channels: {'🟢' if cfg.get('msglog_channels', 1) else '🔴'} · "
-            f"Expressions: {'🟢' if cfg.get('msglog_expressions', 1) else '🔴'}",
+            f"Expressions: {'🟢' if cfg.get('msglog_expressions', 1) else '🔴'} · "
+            f"Reorders: {'🟢' if cfg.get('msglog_reorders', 1) else '🔴'} · "
+            f"Reactions: {'🟢' if cfg.get('msglog_reactions', 1) else '🔴'} · "
+            f"Invites: {'🟢' if cfg.get('msglog_invites', 1) else '🔴'} · "
+            f"Webhooks: {'🟢' if cfg.get('msglog_webhooks', 1) else '🔴'}",
         ]
         gcap = guild_media_cap_bytes(interaction.guild.id)
         if gcap is None:
