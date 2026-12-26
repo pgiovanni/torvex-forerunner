@@ -156,6 +156,18 @@ class Events(unittest.TestCase):
     def embeds(self):
         return [m["embed"] for m in self.log.sent]
 
+    def moves(self):
+        with self.cog._conn() as c:
+            return [tuple(r) for r in c.execute(
+                "SELECT channel_id, from_position, to_position, from_category_id,"
+                " to_category_id, by_uid FROM channel_moves ORDER BY rowid")]
+
+    def cats(self):
+        with self.cog._conn() as c:
+            return [tuple(r) for r in c.execute(
+                "SELECT category_id, guild_id, name, position, deleted_ts IS NOT NULL"
+                " FROM channel_categories ORDER BY category_id")]
+
     # ---- channel moves
     def _moves(self):
         return [dict(id=1, name="rules", where="<#1>", from_cat="main", from_cat_id=10,
@@ -173,12 +185,32 @@ class Events(unittest.TestCase):
         self.assertIn("<#1> moved to **important**", e[0].description)
         self.assertIn("<#2> moved down in **main**: position 2 → 3", e[0].description)
         self.assertEqual(len(e[0].fields), 0)          # no audit actor → no "By"
-        r = self.rows()
-        self.assertEqual([(x["kind"], x["action"], x["target_id"]) for x in r],
-                         [("channel", "move", "1"), ("channel", "reorder", str(GID))])
-        self.assertIn("#rules moved to **important**", r[0]["summary"])
-        self.assertIn('"after": "important"', r[0]["changes"])
-        self.assertIn("#chat moved down", r[1]["summary"])
+        # numbers only: one row per moved channel, category ids on both sides,
+        # nothing in the prose ledger
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.moves(), [("1", 3, 0, "10", "20", None),
+                                        ("2", 1, 2, "10", "10", None)])
+
+    def test_category_names_live_in_their_own_table(self):
+        self.guild.categories = [_Chan(10, "main", 0), _Chan(20, "important", 1)]
+        run(self.cog._flush_channel_moves(self.guild, self._moves()))
+        self.assertEqual(self.cats(), [("10", str(GID), "main", 0, 0),
+                                       ("20", str(GID), "important", 1, 0)])
+        self.guild.categories = [_Chan(10, "lobby", 0)]          # renamed; 20 deleted
+        self.cog._sync_categories(self.guild, deleted_id=20)
+        self.assertEqual(self.cats(), [("10", str(GID), "lobby", 0, 0),
+                                       ("20", str(GID), "important", 1, 1)])
+        with self.cog._conn() as c:                              # a move resolves by join
+            got = c.execute("SELECT c.name FROM channel_moves m JOIN channel_categories c"
+                            " ON c.category_id = m.to_category_id WHERE m.channel_id='1'").fetchone()[0]
+        self.assertEqual(got, "important")
+
+    def test_purge_guild_drops_moves_and_categories(self):
+        self.guild.categories = [_Chan(10, "main", 0)]
+        run(self.cog._flush_channel_moves(self.guild, self._moves()))
+        self.cog._purge_guild(str(GID))
+        self.assertEqual(self.moves(), [])
+        self.assertEqual(self.cats(), [])
 
     def test_flush_names_the_audit_actor_when_fresh(self):
         self.cog._chan_move_actor[GID] = {"by_id": 5, "by_name": "mod#0", "ts": ml.time.time()}
@@ -186,7 +218,7 @@ class Events(unittest.TestCase):
         e = self.embeds()[0]
         self.assertEqual(e.title, "↕️ Channels reordered")
         self.assertEqual(e.fields[0].value, "<@5> (mod#0)")
-        self.assertEqual(self.rows()[0]["by_uid"], "5")
+        self.assertEqual(self.moves()[0][5], "5")
         self.cog._chan_move_actor[GID]["ts"] -= 60     # stale → not credited
         run(self.cog._flush_channel_moves(self.guild, self._moves()[1:]))
         self.assertEqual(len(self.embeds()[1].fields), 0)
@@ -195,7 +227,7 @@ class Events(unittest.TestCase):
         self.cfg["msglog_reorders"] = 0
         run(self.cog._flush_channel_moves(self.guild, self._moves()[1:]))
         self.assertEqual(self.embeds(), [])
-        self.assertEqual(len(self.rows()), 1)
+        self.assertEqual(len(self.moves()), 1)
         run(self.cog._flush_channel_moves(self.guild, self._moves()))   # category line still posts
         self.assertEqual(len(self.embeds()), 1)
         self.assertNotIn("<#2>", self.embeds()[0].description)
@@ -222,7 +254,7 @@ class Events(unittest.TestCase):
             ml.CHAN_MOVE_SETTLE = keep
         self.assertEqual(len(self.embeds()), 1)
         self.assertNotIn("<#2>", self.embeds()[0].description)
-        self.assertEqual([x["action"] for x in self.rows()], ["move"])
+        self.assertEqual(self.moves(), [("1", 3, 0, "10", "20", None)])   # the there-and-back wrote nothing
         self.assertEqual(self.cog._chan_moves, {})
 
     # ---- overwrites

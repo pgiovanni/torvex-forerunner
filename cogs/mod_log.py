@@ -900,6 +900,34 @@ class ModLog(commands.Cog):
                    )""")
             c.execute("CREATE INDEX IF NOT EXISTS idx_gev_guild_ts ON guild_events(guild_id, ts)")
             c.execute("CREATE INDEX IF NOT EXISTS idx_gev_target ON guild_events(guild_id, target_id, ts)")
+            # 2026-12-26 (Paul): channel order is NUMBERS, not prose. One row per
+            # channel a move touched — positions (0-based, as Discord stores
+            # them) plus the category id on each side; from_category_id !=
+            # to_category_id is a category move. Category names are not repeated
+            # here: they live once in channel_categories.
+            c.execute(
+                """CREATE TABLE IF NOT EXISTS channel_moves (
+                       ts               REAL,
+                       guild_id         TEXT,
+                       channel_id       TEXT,
+                       from_position    INTEGER,
+                       to_position      INTEGER,
+                       from_category_id TEXT,     -- NULL = not in a category
+                       to_category_id   TEXT,
+                       by_uid           TEXT      -- NULL = Discord recorded no actor
+                   )""")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_chmove_guild ON channel_moves(guild_id, ts)")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_chmove_chan ON channel_moves(channel_id, ts)")
+            c.execute(
+                """CREATE TABLE IF NOT EXISTS channel_categories (
+                       category_id TEXT PRIMARY KEY,
+                       guild_id    TEXT,
+                       name        TEXT,
+                       position    INTEGER,
+                       updated_ts  REAL,
+                       deleted_ts  REAL           -- set when the category is deleted; row kept so old moves still resolve
+                   )""")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_chcat_guild ON channel_categories(guild_id)")
             # Slash-command usage. Discord keeps no record of who ran what, an
             # ephemeral reply leaves nothing in the archive, and a denied command
             # (CheckFailure) is invisible everywhere — so someone mapping the
@@ -3091,6 +3119,9 @@ class ModLog(commands.Cog):
     # ---- channel reorders + category moves (gateway; the audit log has no parent) ----
     @commands.Cog.listener()
     async def on_guild_channel_update(self, before, after):
+        if isinstance(after, discord.CategoryChannel) and (
+                before.name != after.name or before.position != after.position):
+            self._sync_categories(after.guild)
         cat_changed = getattr(before, "category_id", None) != getattr(after, "category_id", None)
         if not cat_changed and getattr(before, "position", None) == getattr(after, "position", None):
             return
@@ -3136,6 +3167,59 @@ class ModLog(commands.Cog):
         except Exception:
             self._chan_moves.pop(guild.id, None)
 
+    def _sync_categories(self, guild, deleted_id=None):
+        """Upsert every category the guild has into channel_categories (id →
+        name + position). Cheap — it reads the gateway cache — and it runs on
+        every settled move and every category create / edit / delete, so a
+        category id in channel_moves always resolves to a name."""
+        try:
+            now = time.time()
+            with self._conn() as c:
+                for cat in getattr(guild, "categories", None) or []:
+                    c.execute(
+                        "INSERT INTO channel_categories (category_id, guild_id, name, position,"
+                        " updated_ts, deleted_ts) VALUES (?,?,?,?,?,NULL)"
+                        " ON CONFLICT(category_id) DO UPDATE SET name=excluded.name,"
+                        " position=excluded.position, updated_ts=excluded.updated_ts, deleted_ts=NULL",
+                        (str(cat.id), str(guild.id), cat.name, cat.position, now))
+                if deleted_id is not None:
+                    c.execute("UPDATE channel_categories SET deleted_ts=? WHERE category_id=?",
+                              (now, str(deleted_id)))
+        except Exception:
+            pass
+
+    def _record_channel_moves(self, guild, moves, by_uid=None):
+        """One numeric row per channel whose position or category actually
+        changed. Best-effort and swallowing, like the other ledgers."""
+        def sid(v):
+            return None if v is None else str(v)
+        try:
+            now = time.time()
+            rows = [(now, str(guild.id), str(m["id"]), m.get("from_pos"), m.get("to_pos"),
+                     sid(m.get("from_cat_id")), sid(m.get("to_cat_id")), sid(by_uid))
+                    for m in moves
+                    if m.get("from_pos") != m.get("to_pos")
+                    or m.get("from_cat_id") != m.get("to_cat_id")]
+            if rows:
+                with self._conn() as c:
+                    c.executemany(
+                        "INSERT INTO channel_moves (ts, guild_id, channel_id, from_position,"
+                        " to_position, from_category_id, to_category_id, by_uid)"
+                        " VALUES (?,?,?,?,?,?,?,?)", rows)
+            self._sync_categories(guild)
+        except Exception:
+            pass
+
+    @commands.Cog.listener()
+    async def on_guild_channel_create(self, channel):
+        if isinstance(channel, discord.CategoryChannel):
+            self._sync_categories(channel.guild)
+
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel):
+        if isinstance(channel, discord.CategoryChannel):
+            self._sync_categories(channel.guild, deleted_id=channel.id)
+
     async def _flush_channel_moves(self, guild, moves):
         cat_lines, pos_lines = channel_move_lines(moves)
         if not cat_lines and not pos_lines:
@@ -3146,25 +3230,7 @@ class ModLog(commands.Cog):
             actor = None
         by_uid = actor["by_id"] if actor else None
         by_name = actor["by_name"] if actor else None
-        # ledger: one row per channel that changed category (searchable by the
-        # channel id), one row for the reorder as a whole
-        for m in moves:
-            if m.get("cat_changed") and m.get("from_cat_id") != m.get("to_cat_id"):
-                one, _ = channel_move_lines([m])
-                self._record_guild_event(
-                    guild.id, "channel", "move", "channel", m["id"], m.get("name"),
-                    lines=[ln.replace(m["where"], f"#{m.get('name')}") for ln in one],
-                    by_uid=by_uid, by_name=by_name,
-                    changes=[{"key": "category", "before": m.get("from_cat"), "after": m.get("to_cat")},
-                             {"key": "category_id", "before": m.get("from_cat_id"),
-                              "after": m.get("to_cat_id")}])
-        if pos_lines:
-            names = {m["where"]: f"#{m.get('name')}" for m in moves}
-            plain = pos_lines
-            for k, v in names.items():
-                plain = [ln.replace(k, v) for ln in plain]
-            self._record_guild_event(guild.id, "channel", "reorder", "guild", guild.id, guild.name,
-                                     lines=plain, by_uid=by_uid, by_name=by_name)
+        self._record_channel_moves(guild, moves, by_uid)
         show = []
         if cat_lines and cfg.get("msglog_channels", 1):
             show += cat_lines
@@ -3646,6 +3712,8 @@ class ModLog(commands.Cog):
             counts["edits"] = c.execute("DELETE FROM edits WHERE guild_id=?", (gid,)).rowcount
             if not content_only:
                 counts["events"] = c.execute("DELETE FROM guild_events WHERE guild_id=?", (gid,)).rowcount
+                c.execute("DELETE FROM channel_moves WHERE guild_id=?", (gid,))
+                c.execute("DELETE FROM channel_categories WHERE guild_id=?", (gid,))
                 counts["commands"] = c.execute("DELETE FROM command_log WHERE guild_id=?", (gid,)).rowcount
             counts["messages"] = c.execute("DELETE FROM messages WHERE guild_id=?", (gid,)).rowcount
             if content_only:
